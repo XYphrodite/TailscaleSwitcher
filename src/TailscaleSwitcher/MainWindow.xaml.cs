@@ -13,6 +13,7 @@ public partial class MainWindow : Window
 {
     private readonly Func<EventWaitHandle?>? _showEventProvider;
     private readonly RoutingConfigStore _store = new();
+    private readonly RoutingConfigWatcher _configWatcher;
     private readonly TrayIcon _tray;
 
     private RoutingConfig _cfg = new();
@@ -25,6 +26,7 @@ public partial class MainWindow : Window
     private bool _suppressProfile;
     private bool _suppressMode;
     private bool _suppressExclusion;
+    private bool _suppressPreset;
     private bool _initialized;
 
     public MainWindow(Func<EventWaitHandle?>? showEventProvider = null, bool startHidden = false)
@@ -49,6 +51,9 @@ public partial class MainWindow : Window
 
         Loaded += async (_, _) => await RefreshAllAsync();
         StateChanged += (_, _) => MaxButton.Content = WindowState == WindowState.Maximized ? "❐" : "▢";
+
+        _configWatcher = new RoutingConfigWatcher(_store.Path);
+        _configWatcher.ExternalChangeDetected += OnExternalConfigChanged;
 
         if (startHidden) Hide();
         StartShowEventListener();
@@ -78,6 +83,12 @@ public partial class MainWindow : Window
         HideToTray();
     }
 
+    protected override void OnClosed(EventArgs e)
+    {
+        _configWatcher.Dispose();
+        base.OnClosed(e);
+    }
+
     private void HideToTray()
     {
         Hide();
@@ -93,6 +104,7 @@ public partial class MainWindow : Window
         Show();
         if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
         Activate();
+        if (_configWatcher.HasExternalChange()) ReloadConfigFromDisk();
     }
 
     private void StartShowEventListener()
@@ -139,6 +151,8 @@ public partial class MainWindow : Window
         PanelExit.Visibility = TabExit.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         PanelRelay.Visibility = TabRelay.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         PanelLog.Visibility = TabLog.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        if ((TabRouting.IsChecked == true || TabOverview.IsChecked == true) && _configWatcher.HasExternalChange())
+            ReloadConfigFromDisk();
     }
 
     // ────────────────────────────────────────────── Обзор
@@ -200,8 +214,7 @@ public partial class MainWindow : Window
         if (ProfileCombo.SelectedIndex < 0) return;
         var name = ProfileCombo.SelectedItem?.ToString();
         if (string.IsNullOrWhiteSpace(name)) return;
-        _cfg.Active = name;
-        SaveCfg();
+        if (!MutateCfg(c => c.Active = name)) return;
         FillRoutingTab();
     }
 
@@ -214,19 +227,23 @@ public partial class MainWindow : Window
 
         var wizard = new ProfileWizardWindow(_cfg.Profiles.Select(p => p.Name), peers) { Owner = this };
         if (wizard.ShowDialog() != true || wizard.CreatedProfile == null) return;
-        _cfg.Profiles.Add(wizard.CreatedProfile);
-        _cfg.Active = wizard.CreatedProfile.Name;
-        SaveCfg();
+        var created = wizard.CreatedProfile;
+        if (!MutateCfg(c =>
+        {
+            c.Profiles.Add(created);
+            c.Active = created.Name;
+        })) return;
         FillRoutingTab();
-        SetStatus($"Профиль «{wizard.CreatedProfile.Name}» создан.");
-        AppendLog($"Создан профиль «{wizard.CreatedProfile.Name}» → {wizard.CreatedProfile.Node}:{wizard.CreatedProfile.Port}.");
+        SetStatus($"Профиль «{created.Name}» создан.");
+        AppendLog($"Создан профиль «{created.Name}» → {created.Node}:{created.Port}.");
     }
 
     private async void OnProfileEditClick(object sender, RoutedEventArgs e)
     {
         var profile = ActiveProfile();
         if (profile == null) { SetStatus("Нет профиля для изменения."); return; }
-        var wasActive = string.Equals(_cfg.Active, profile.Name, StringComparison.OrdinalIgnoreCase);
+        var originalName = profile.Name;
+        var wasActive = string.Equals(_cfg.Active, originalName, StringComparison.OrdinalIgnoreCase);
         SetBusy(true);
         List<TailnetPeerInfo> peers;
         try { peers = await Task.Run(() => TailscaleService.GetTailnetPeers()); }
@@ -234,12 +251,25 @@ public partial class MainWindow : Window
 
         var otherNames = _cfg.Profiles
             .Select(p => p.Name)
-            .Where(n => !string.Equals(n, profile.Name, StringComparison.OrdinalIgnoreCase))
+            .Where(n => !string.Equals(n, originalName, StringComparison.OrdinalIgnoreCase))
             .ToList();
         var wizard = new ProfileWizardWindow(otherNames, peers, editing: profile) { Owner = this };
         if (wizard.ShowDialog() != true) return;
-        if (wasActive) _cfg.Active = profile.Name;
-        SaveCfg();
+        if (!MutateCfg(c =>
+        {
+            var target = c.Find(originalName);
+            if (target == null) return;
+            target.Name = profile.Name;
+            target.Node = profile.Node;
+            target.Port = profile.Port;
+            target.Username = profile.Username;
+            target.Password = profile.Password;
+            target.TailscaleInterface = profile.TailscaleInterface;
+            target.AllTraffic = profile.AllTraffic;
+            target.RemoteDns = profile.RemoteDns;
+            target.DnsServer = profile.DnsServer;
+            if (wasActive) c.Active = target.Name;
+        })) return;
         FillRoutingTab();
         SetStatus($"Профиль «{profile.Name}» сохранён." +
             (RoutingCli.ClientStatus().Running ? " Маршрутизация включена — выключи и включи её снова, чтобы применилось." : ""));
@@ -250,13 +280,16 @@ public partial class MainWindow : Window
     {
         var profile = ActiveProfile();
         if (profile == null) return;
-        if (MessageBox.Show(this, $"Удалить профиль «{profile.Name}»?", "Tailscale Switcher",
+        var name = profile.Name;
+        if (MessageBox.Show(this, $"Удалить профиль «{name}»?", "Tailscale Switcher",
                 MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
-        _cfg.Profiles.RemoveAll(p => string.Equals(p.Name, profile.Name, StringComparison.OrdinalIgnoreCase));
-        if (string.Equals(_cfg.Active, profile.Name, StringComparison.OrdinalIgnoreCase)) _cfg.Active = null;
-        SaveCfg();
+        if (!MutateCfg(c =>
+        {
+            c.Profiles.RemoveAll(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase));
+            if (string.Equals(c.Active, name, StringComparison.OrdinalIgnoreCase)) c.Active = null;
+        })) return;
         FillRoutingTab();
-        SetStatus($"Профиль «{profile.Name}» удалён.");
+        SetStatus($"Профиль «{name}» удалён.");
     }
 
     // ────────────────────────────────────────────── Маршрутизация: режим и списки
@@ -268,41 +301,62 @@ public partial class MainWindow : Window
         if (profile == null) return;
         var all = ModeAllRadio.IsChecked == true;
         if (profile.AllTraffic == all) return;
-        profile.AllTraffic = all;
-        SaveCfg();
+        var profileName = profile.Name;
+        if (!MutateCfg(c =>
+        {
+            var target = c.Find(profileName);
+            if (target != null) target.AllTraffic = all;
+        })) return;
         FillRoutingTab();
         SetStatus(all
             ? "Режим: весь трафик через узел. Если маршрутизация включена — выключи и включи её снова."
             : "Режим: только выбранные программы и адреса. Если маршрутизация включена — выключи и включи её снова.");
     }
 
-    private void OnAppAddClick(object sender, RoutedEventArgs e) => AddListItem(AppAddBox, (p, v) => p.Apps.Add(v), "программа");
+    private void OnAppAddClick(object sender, RoutedEventArgs e) => AddListItem(AppAddBox, (p, v) =>
+    {
+        if (!p.Apps.Contains(v, StringComparer.OrdinalIgnoreCase)) p.Apps.Add(v);
+    }, "программа");
 
     private void OnAppFromRunningClick(object sender, RoutedEventArgs e)
     {
         var profile = ActiveProfile();
         if (profile == null) { SetStatus("Сначала создай профиль (шаг 1)."); return; }
+        var profileName = profile.Name;
         var picker = new RunningAppsWindow { Owner = this };
         if (picker.ShowDialog() != true || string.IsNullOrWhiteSpace(picker.SelectedExe)) return;
-        if (!profile.Apps.Contains(picker.SelectedExe, StringComparer.OrdinalIgnoreCase))
-            profile.Apps.Add(picker.SelectedExe!);
-        SaveCfg();
+        var exe = picker.SelectedExe!;
+        if (!MutateCfg(c =>
+        {
+            var target = c.Find(profileName);
+            if (target != null && !target.Apps.Contains(exe, StringComparer.OrdinalIgnoreCase))
+                target.Apps.Add(exe);
+        })) return;
         FillRoutingTab();
     }
 
-    private void OnAppRemoveClick(object sender, RoutedEventArgs e) => RemoveListItem(AppsList, (p, v) => p.Apps.Remove(v));
+    private void OnAppRemoveClick(object sender, RoutedEventArgs e) => RemoveListItem(AppsList, (p, v) => p.Apps.RemoveAll(x => string.Equals(x, v, StringComparison.OrdinalIgnoreCase)));
 
-    private void OnHostAddClick(object sender, RoutedEventArgs e) => AddListItem(HostAddBox, (p, v) => p.Hosts.Add(v), "адрес");
+    private void OnHostAddClick(object sender, RoutedEventArgs e) => AddListItem(HostAddBox, (p, v) =>
+    {
+        if (!p.Hosts.Contains(v, StringComparer.OrdinalIgnoreCase)) p.Hosts.Add(v);
+    }, "адрес");
 
-    private void OnHostRemoveClick(object sender, RoutedEventArgs e) => RemoveListItem(HostsList, (p, v) => p.Hosts.Remove(v));
+    private void OnHostRemoveClick(object sender, RoutedEventArgs e) => RemoveListItem(HostsList, (p, v) => p.Hosts.RemoveAll(x => string.Equals(x, v, StringComparison.OrdinalIgnoreCase)));
 
-    private void OnBypassAppAddClick(object sender, RoutedEventArgs e) => AddListItem(BypassAppAddBox, (p, v) => p.BypassApps.Add(v), "программа");
+    private void OnBypassAppAddClick(object sender, RoutedEventArgs e) => AddListItem(BypassAppAddBox, (p, v) =>
+    {
+        if (!p.BypassApps.Contains(v, StringComparer.OrdinalIgnoreCase)) p.BypassApps.Add(v);
+    }, "программа");
 
-    private void OnBypassAppRemoveClick(object sender, RoutedEventArgs e) => RemoveListItem(BypassAppsList, (p, v) => p.BypassApps.Remove(v));
+    private void OnBypassAppRemoveClick(object sender, RoutedEventArgs e) => RemoveListItem(BypassAppsList, (p, v) => p.BypassApps.RemoveAll(x => string.Equals(x, v, StringComparison.OrdinalIgnoreCase)));
 
-    private void OnBypassHostAddClick(object sender, RoutedEventArgs e) => AddListItem(BypassHostAddBox, (p, v) => p.BypassHosts.Add(v), "адрес");
+    private void OnBypassHostAddClick(object sender, RoutedEventArgs e) => AddListItem(BypassHostAddBox, (p, v) =>
+    {
+        if (!p.BypassHosts.Contains(v, StringComparer.OrdinalIgnoreCase)) p.BypassHosts.Add(v);
+    }, "адрес");
 
-    private void OnBypassHostRemoveClick(object sender, RoutedEventArgs e) => RemoveListItem(BypassHostsList, (p, v) => p.BypassHosts.Remove(v));
+    private void OnBypassHostRemoveClick(object sender, RoutedEventArgs e) => RemoveListItem(BypassHostsList, (p, v) => p.BypassHosts.RemoveAll(x => string.Equals(x, v, StringComparison.OrdinalIgnoreCase)));
 
     private void AddListItem(TextBox box, Action<RouteProfile, string> add, string kind)
     {
@@ -314,9 +368,13 @@ public partial class MainWindow : Window
             SetStatus($"Пустое или некорректное значение ({kind}).");
             return;
         }
-        add(profile, value);
+        var profileName = profile.Name;
+        if (!MutateCfg(c =>
+        {
+            var target = c.Find(profileName);
+            if (target != null) add(target, value);
+        })) return;
         box.Text = "";
-        SaveCfg();
         FillRoutingTab();
     }
 
@@ -324,8 +382,12 @@ public partial class MainWindow : Window
     {
         var profile = ActiveProfile();
         if (profile == null || list.SelectedItem is not string value) return;
-        remove(profile, value);
-        SaveCfg();
+        var profileName = profile.Name;
+        if (!MutateCfg(c =>
+        {
+            var target = c.Find(profileName);
+            if (target != null) remove(target, value);
+        })) return;
         FillRoutingTab();
     }
 
@@ -523,15 +585,38 @@ public partial class MainWindow : Window
         var dns = PhoneDnsBox.Text.Trim();
         if (dns.Length == 0) dns = "1.1.1.1";
 
-        _cfg.Phone ??= new PhoneSettings();
-        _cfg.Phone.Mode = PhoneModeProxyRadio.IsChecked == true ? PhoneBridgeMode.Proxy : PhoneBridgeMode.Tun;
-        _cfg.Phone.PhoneIp = ipRaw;
-        _cfg.Phone.SocksPort = socksPort;
-        _cfg.Phone.HttpPort = httpPort;
-        _cfg.Phone.DnsServer = dns;
-        _cfg.Phone.StopLocalHapp = PhoneStopHappCheck.IsChecked == true;
-        _cfg.Phone.RouteTailscaleViaPhone = PhoneRouteTsCheck.IsChecked == true;
-        if (save) SaveCfg();
+        var mode = PhoneModeProxyRadio.IsChecked == true ? PhoneBridgeMode.Proxy : PhoneBridgeMode.Tun;
+        var stopHapp = PhoneStopHappCheck.IsChecked == true;
+        var routeTs = PhoneRouteTsCheck.IsChecked == true;
+
+        void ApplyPhone(PhoneSettings phone)
+        {
+            phone.Mode = mode;
+            phone.PhoneIp = ipRaw;
+            phone.SocksPort = socksPort;
+            phone.HttpPort = httpPort;
+            phone.DnsServer = dns;
+            phone.StopLocalHapp = stopHapp;
+            phone.RouteTailscaleViaPhone = routeTs;
+        }
+
+        if (save)
+        {
+            if (!MutateCfg(c =>
+            {
+                c.Phone ??= new PhoneSettings();
+                ApplyPhone(c.Phone);
+            }))
+            {
+                error = "Не удалось сохранить настройки телефона.";
+                return false;
+            }
+        }
+        else
+        {
+            _cfg.Phone ??= new PhoneSettings();
+            ApplyPhone(_cfg.Phone);
+        }
         return true;
     }
 
@@ -745,6 +830,7 @@ public partial class MainWindow : Window
             });
 
             _cfg = snap.cfg;
+            _configWatcher.MarkSynced();
 
             MachineLabel.Text = $"ПК: {Environment.MachineName}";
             IpLabel.Text = $"Tailscale IP: {snap.ip ?? "—"}";
@@ -833,9 +919,11 @@ public partial class MainWindow : Window
         else if (route.Running && profile != null)
         {
             HeroTitle.Text = $"Через узел «{profile.Name}» ({profile.Node}:{profile.Port})";
+            var enabledPresets = _cfg.Presets.Where(x => x.Enabled).Select(x => x.Name).ToList();
+            var presetNote = enabledPresets.Count > 0 ? $", наборы: {string.Join(", ", enabledPresets)}" : "";
             HeroDetail.Text = profile.AllTraffic
                 ? $"Весь трафик идёт через этот узел. Исключений: приложений {profile.BypassApps.Count}, адресов {profile.BypassHosts.Count}."
-                : $"Только выбранные программы ({profile.Apps.Count}) и адреса ({profile.Hosts.Count}).";
+                : $"Только выбранные программы ({profile.Apps.Count}), адреса ({profile.Hosts.Count}){presetNote}.";
         }
         else if (exitIp.Length > 0)
         {
@@ -914,6 +1002,7 @@ public partial class MainWindow : Window
         finally { _suppressProfile = false; }
 
         FillExclusions();
+        FillPresets();
         var profile = ActiveProfile();
         if (profile == null)
         {
@@ -922,9 +1011,11 @@ public partial class MainWindow : Window
                 : "Активный профиль не выбран.";
             return;
         }
+        var enabledPresetNames = _cfg.Presets.Where(x => x.Enabled).Select(x => x.Name).ToList();
+        var presetSuffix = enabledPresetNames.Count > 0 ? $", наборы: {string.Join(", ", enabledPresetNames)}" : "";
         ProfileInfoLabel.Text = profile.AllTraffic
             ? $"Режим: весь трафик через {profile.Node}:{profile.Port}. Не через узел: приложений {profile.BypassApps.Count}, адресов {profile.BypassHosts.Count}."
-            : $"Режим: только выбранные. Программ: {profile.Apps.Count}, адресов: {profile.Hosts.Count}. Relay: {profile.Node}:{profile.Port}.";
+            : $"Режим: только выбранные. Программ: {profile.Apps.Count}, адресов: {profile.Hosts.Count}{presetSuffix}. Relay: {profile.Node}:{profile.Port}.";
 
         _suppressMode = true;
         try
@@ -984,13 +1075,70 @@ public partial class MainWindow : Window
     private async void OnExclusionToggle(object sender, RoutedEventArgs e)
     {
         if (!_initialized || _suppressExclusion || sender is not CheckBox box || box.Tag is not string name) return;
-        var item = _cfg.FindExclusion(name);
-        if (item == null) return;
-        item.Enabled = box.IsChecked == true;
-        SaveCfg();
-        SetStatus($"Набор «{item.Name}» {(item.Enabled ? "включён" : "выключен")}.");
+        var enabled = box.IsChecked == true;
+        if (!MutateCfg(c =>
+        {
+            var item = c.FindExclusion(name);
+            if (item != null) item.Enabled = enabled;
+        })) return;
+        SetStatus($"Набор «{name}» {(enabled ? "включён" : "выключен")}.");
         if (!RoutingCli.ClientStatus().Running) return;
         if (!await EnsureAdminAsync("Применение исключений")) return;
+        await RunRoutingAsync("route", "on");
+        await RefreshAllAsync();
+    }
+
+    private void FillPresets()
+    {
+        _suppressPreset = true;
+        PresetList.Children.Clear();
+        var muted = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x92, 0x9F, 0xB4));
+        foreach (var pr in _cfg.Presets)
+        {
+            var row = new Grid { Margin = new Thickness(0, 4, 0, 4) };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var toggle = new CheckBox
+            {
+                Style = (Style)FindResource("ToggleSwitch"),
+                IsChecked = pr.Enabled,
+                Tag = pr.Name,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            toggle.Click += OnPresetToggle;
+            var text = new StackPanel { Margin = new Thickness(12, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+            text.Children.Add(new TextBlock { Text = pr.Name, FontWeight = FontWeights.SemiBold });
+            var parts = new List<string>();
+            if (pr.Hosts.Count > 0)
+            {
+                var shown = pr.Hosts.Take(5);
+                var more = pr.Hosts.Count > 5 ? $" (+ещё {pr.Hosts.Count - 5})" : "";
+                parts.Add(string.Join(", ", shown) + more);
+            }
+            if (pr.Apps.Count > 0)
+                parts.Add(string.Join(", ", pr.Apps));
+            text.Children.Add(new TextBlock { Text = string.Join(" · ", parts), Foreground = muted, FontSize = 11, TextWrapping = TextWrapping.Wrap });
+            Grid.SetColumn(text, 1);
+            row.Children.Add(toggle);
+            row.Children.Add(text);
+            PresetList.Children.Add(row);
+        }
+        _suppressPreset = false;
+    }
+
+    private async void OnPresetToggle(object sender, RoutedEventArgs e)
+    {
+        if (!_initialized || _suppressPreset || sender is not CheckBox box || box.Tag is not string name) return;
+        var enabled = box.IsChecked == true;
+        if (!MutateCfg(c =>
+        {
+            var item = c.FindPreset(name);
+            if (item != null) item.Enabled = enabled;
+        })) return;
+        FillRoutingTab();
+        SetStatus($"Набор «{name}» {(enabled ? "включён" : "выключен")}.");
+        if (!RoutingCli.ClientStatus().Running) return;
+        if (!await EnsureAdminAsync("Применение набора сайтов")) return;
         await RunRoutingAsync("route", "on");
         await RefreshAllAsync();
     }
@@ -1053,10 +1201,55 @@ public partial class MainWindow : Window
 
     private RouteProfile? ActiveProfile() => _cfg.Find(_cfg.Active) ?? (_cfg.Profiles.Count == 1 ? _cfg.Profiles[0] : null);
 
-    private void SaveCfg()
+    private bool MutateCfg(Action<RoutingConfig> edit)
     {
-        try { _store.Save(_cfg); }
-        catch (Exception ex) { SetStatus($"Не удалось сохранить настройки: {ex.Message}"); }
+        try
+        {
+            _cfg = _store.Update(edit);
+            _configWatcher.MarkSynced();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"Не удалось сохранить настройки: {ex.Message}");
+            return false;
+        }
+    }
+
+    private void OnExternalConfigChanged() => Dispatcher.BeginInvoke(() =>
+    {
+        if (_busy) return;
+        ReloadConfigFromDisk(notifyUser: true);
+    });
+
+    private void ReloadConfigFromDisk(bool notifyUser = false)
+    {
+        try
+        {
+            var fresh = _store.Load();
+            fresh.Phone ??= new PhoneSettings();
+            _cfg = fresh;
+            _configWatcher.MarkSynced();
+
+            var profile = _cfg.FindActiveOrOnly();
+            RouteDetailLabel.Text = profile == null
+                ? "Профиль не выбран"
+                : $"{profile.Name} → {profile.Node}:{profile.Port}, {RoutingCli.ModeName(profile)}";
+            if (RoutingCli.IsSystemProxySuspended())
+                RouteDetailLabel.Text += " · системный прокси Windows временно отключён";
+
+            FillRoutingTab();
+            FillRelayTab();
+            if (notifyUser)
+            {
+                SetStatus("Настройки обновлены из routing.json.");
+                AppendLog("Конфиг routing.json изменён извне — интерфейс обновлён.");
+            }
+        }
+        catch (Exception ex)
+        {
+            if (notifyUser) AppendLog($"Не удалось перечитать routing.json: {ex.Message}");
+        }
     }
 
     private async Task<(int Code, string Output)> RunRoutingAsync(params string[] args)

@@ -39,11 +39,12 @@ public sealed partial class RoutingCli
                 return RouteListEdit(cfg, rest.Skip(1).ToList(), a, isApp: what == "app", bypass: true);
             }
             case "exclude": return ExcludeCmd(cfg, rest);
+            case "preset": return PresetCmd(cfg, rest);
             case "config":
             {
                 var p = a.Get("--profile") is { } n ? cfg.Find(n) : cfg.FindActiveOrOnly();
                 if (p == null) return Fail("Профиль не найден. См. 'route list'.");
-                var json = SingBoxConfigBuilder.BuildClient(p, exclusions: _store.Load().Exclusions);
+                var json = SingBoxConfigBuilder.BuildClient(p, exclusions: cfg.Exclusions, presets: cfg.Presets);
                 _out.WriteLine(string.IsNullOrEmpty(p.Password) ? json : json.Replace(p.Password, "***"));
                 return 0;
             }
@@ -89,7 +90,11 @@ public sealed partial class RoutingCli
         if (p.AllTraffic)
             _out.WriteLine($"Исключения:    приложений {p.BypassApps.Count}, адресов {p.BypassHosts.Count}");
         else
-            _out.WriteLine($"Правила:       приложений {p.Apps.Count}, адресов {p.Hosts.Count}");
+        {
+            var enabledPresets = cfg.Presets.Where(x => x.Enabled).Select(x => x.Name).ToList();
+            var presetNote = enabledPresets.Count > 0 ? $", наборы: {string.Join(", ", enabledPresets)}" : "";
+            _out.WriteLine($"Правила:       приложений {p.Apps.Count}, адресов {p.Hosts.Count}{presetNote}");
+        }
         var ok = await XeonProxyService.ProbeTcpAsync($"{p.Node}:{p.Port}", 2000);
         _out.WriteLine($"Relay:         {(ok ? "доступен" : "недоступен")}");
         if (File.Exists(ProxyRestoreMarker))
@@ -116,6 +121,9 @@ public sealed partial class RoutingCli
             }
             else
             {
+                var enabledPresets = cfg.Presets.Where(x => x.Enabled).Select(x => x.Name).ToList();
+                if (enabledPresets.Count > 0)
+                    _out.WriteLine($"    наборы:     {string.Join(", ", enabledPresets)}");
                 _out.WriteLine($"    приложения: {(p.Apps.Count == 0 ? "-" : string.Join(", ", p.Apps))}");
                 _out.WriteLine($"    адреса:     {(p.Hosts.Count == 0 ? "-" : string.Join(", ", p.Hosts))}");
             }
@@ -127,8 +135,8 @@ public sealed partial class RoutingCli
     {
         var p = name != null ? cfg.Find(name) : cfg.FindActiveOrOnly();
         if (p == null) return Fail(name != null ? $"Профиль '{name}' не найден." : "Профиль не выбран. См. 'route list'.");
-        if (!p.AllTraffic && p.Apps.Count == 0 && p.Hosts.Count == 0)
-            return Fail($"В профиле '{p.Name}' нет ни приложений, ни адресов. Добавь их (route app add / route host add) или включи режим: route mode all.");
+        if (!p.AllTraffic && !cfg.HasSelectiveRules(p))
+            return Fail($"В профиле '{p.Name}' нет ни приложений, ни адресов. Добавь их (route app add / route host add / route preset on YouTube) или включи режим: route mode all.");
         if (!IsAdmin())
             return Fail("Для TUN нужен запуск от имени Администратора.", 3);
 
@@ -141,7 +149,7 @@ public sealed partial class RoutingCli
         var exe = await SingBoxInstaller.EnsureAsync(m => _out.WriteLine(m));
         if (ClientRunner.GetStatus().Running) ClientRunner.Stop();
 
-        var err = await ClientRunner.StartAsync(exe, SingBoxConfigBuilder.BuildClient(p, ClientRunner.LogPath, cfg.Exclusions));
+        var err = await ClientRunner.StartAsync(exe, SingBoxConfigBuilder.BuildClient(p, ClientRunner.LogPath, cfg.Exclusions, cfg.Presets));
         if (err != null) return Fail(err);
 
         cfg.Active = p.Name;
@@ -149,9 +157,11 @@ public sealed partial class RoutingCli
 
         if (p.AllTraffic) SuspendSystemProxy(); else RestoreSystemProxy();
 
+        var enabledPresetNames = cfg.Presets.Where(x => x.Enabled).Select(x => x.Name).ToList();
+        var presetSuffix = enabledPresetNames.Count > 0 ? $", наборы: {string.Join(", ", enabledPresetNames)}" : "";
         _out.WriteLine(p.AllTraffic
             ? $"Включено: профиль '{p.Name}' -> {p.Node}:{p.Port}. ВЕСЬ трафик идёт через этот узел (исключения: приложений {p.BypassApps.Count}, адресов {p.BypassHosts.Count})."
-            : $"Включено: профиль '{p.Name}' -> {p.Node}:{p.Port}. Приложений: {p.Apps.Count}, адресов: {p.Hosts.Count}.");
+            : $"Включено: профиль '{p.Name}' -> {p.Node}:{p.Port}. Приложений: {p.Apps.Count}, адресов: {p.Hosts.Count}{presetSuffix}.");
         return 0;
     }
 
@@ -233,6 +243,33 @@ public sealed partial class RoutingCli
         if (item == null) return Fail(name == null ? "Укажи имя набора." : $"Набор '{name}' не найден. См. 'route exclude'.");
         if (sub is not ("on" or "off"))
             return Fail("Использование: route exclude [list|on|off] [имя]");
+        item.Enabled = sub == "on";
+        _store.Save(cfg);
+        _out.WriteLine($"Набор '{item.Name}': {(item.Enabled ? "включён" : "выключен")}. Если маршрутизация включена — повтори 'route on'.");
+        return 0;
+    }
+
+    private int PresetCmd(RoutingConfig cfg, List<string> rest)
+    {
+        var sub = rest.FirstOrDefault()?.ToLowerInvariant() ?? "list";
+        if (sub is "list")
+        {
+            if (cfg.Presets.Count == 0) { _out.WriteLine("Готовых наборов нет."); return 0; }
+            foreach (var p in cfg.Presets)
+            {
+                var mark = p.Enabled ? "*" : " ";
+                var preview = p.Hosts.Count <= 5
+                    ? string.Join(", ", p.Hosts)
+                    : $"{string.Join(", ", p.Hosts.Take(5))} (+{p.Hosts.Count - 5})";
+                _out.WriteLine($"{mark} {p.Name}  {preview}");
+            }
+            return 0;
+        }
+        var name = rest.Skip(1).FirstOrDefault();
+        var item = cfg.FindPreset(name);
+        if (item == null) return Fail(name == null ? "Укажи имя набора." : $"Набор '{name}' не найден. См. 'route preset'.");
+        if (sub is not ("on" or "off"))
+            return Fail("Использование: route preset [list|on|off] [имя]");
         item.Enabled = sub == "on";
         _store.Save(cfg);
         _out.WriteLine($"Набор '{item.Name}': {(item.Enabled ? "включён" : "выключен")}. Если маршрутизация включена — повтори 'route on'.");

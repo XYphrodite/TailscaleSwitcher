@@ -105,6 +105,47 @@ public static class ExclusionPresets
     };
 }
 
+/// <summary>Готовый набор сайтов/приложений, который в выборочном режиме идёт через узел.</summary>
+public sealed class ServicePreset
+{
+    public string Name { get; set; } = "";
+    public bool Enabled { get; set; }
+    public bool BuiltIn { get; set; }
+    public List<string> Apps { get; set; } = [];
+    public List<string> Hosts { get; set; } = [];
+}
+
+public static class RoutePresets
+{
+    public const string YouTube = "YouTube";
+
+    public static readonly string[] YouTubeHosts =
+    [
+        "youtube.com",
+        "youtu.be",
+        "googlevideo.com",
+        "ytimg.com",
+        "ggpht.com",
+        "youtube-nocookie.com",
+        "youtubekids.com",
+        "youtube.googleapis.com",
+        "youtubei.googleapis.com",
+        "jnn-pa.googleapis.com",
+        "wide-youtube.l.google.com",
+        "youtube-ui.l.google.com",
+        "yt-video-upload.l.google.com",
+        "yt3.googleusercontent.com"
+    ];
+
+    public static ServicePreset YouTubePreset(bool enabled) => new()
+    {
+        Name = YouTube,
+        Enabled = enabled,
+        BuiltIn = true,
+        Hosts = [.. YouTubeHosts]
+    };
+}
+
 public sealed class RoutingConfig
 {
     public List<RouteProfile> Profiles { get; set; } = [];
@@ -113,6 +154,8 @@ public sealed class RoutingConfig
     public PhoneSettings Phone { get; set; } = new();
     /// <summary>Наборы, которые идут мимо узла (zapret и похожие). Не зависят от профиля маршрута.</summary>
     public List<ExclusionProfile> Exclusions { get; set; } = [];
+    /// <summary>Готовые наборы сайтов/приложений для выборочного режима (идут через узел).</summary>
+    public List<ServicePreset> Presets { get; set; } = [];
 
     public RouteProfile? Find(string? name) =>
         string.IsNullOrWhiteSpace(name)
@@ -131,14 +174,34 @@ public sealed class RoutingConfig
             ? null
             : Exclusions.FirstOrDefault(e => string.Equals(e.Name, name, StringComparison.OrdinalIgnoreCase));
 
-    /// <summary>Добавляет встроенный набор Discord, если его ещё нет. Включает, если Discord.exe уже в обходе.</summary>
+    public ServicePreset? FindPreset(string? name) =>
+        string.IsNullOrWhiteSpace(name)
+            ? null
+            : Presets.FirstOrDefault(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase));
+
+    public bool HasEnabledPresetRules() =>
+        Presets.Any(p => p.Enabled && (p.Apps.Count > 0 || p.Hosts.Count > 0));
+
+    public bool HasSelectiveRules(RouteProfile profile) =>
+        profile.Apps.Count > 0 || profile.Hosts.Count > 0 || HasEnabledPresetRules();
+
+    /// <summary>Добавляет встроенные наборы (исключение Discord, пресет YouTube), если их ещё нет.</summary>
     public bool EnsurePresets()
     {
-        if (FindExclusion(ExclusionPresets.Discord) != null) return false;
-        var already = Profiles.Any(p => p.BypassApps.Any(a =>
-            a.Equals("Discord.exe", StringComparison.OrdinalIgnoreCase)));
-        Exclusions.Add(ExclusionPresets.DiscordPreset(already));
-        return true;
+        var changed = false;
+        if (FindExclusion(ExclusionPresets.Discord) == null)
+        {
+            var already = Profiles.Any(p => p.BypassApps.Any(a =>
+                a.Equals("Discord.exe", StringComparison.OrdinalIgnoreCase)));
+            Exclusions.Add(ExclusionPresets.DiscordPreset(already));
+            changed = true;
+        }
+        if (FindPreset(RoutePresets.YouTube) == null)
+        {
+            Presets.Add(RoutePresets.YouTubePreset(enabled: false));
+            changed = true;
+        }
+        return changed;
     }
 }
 
@@ -159,10 +222,16 @@ public sealed class RoutingConfigStore
 
     public RoutingConfig Load()
     {
-        if (!File.Exists(Path)) return new RoutingConfig();
+        if (!File.Exists(Path))
+        {
+            var fresh = new RoutingConfig();
+            fresh.EnsurePresets();
+            return fresh;
+        }
         try
         {
-            var cfg = JsonSerializer.Deserialize<RoutingConfig>(File.ReadAllText(Path), JsonOptions) ?? new RoutingConfig();
+            var raw = ReadTextWithRetry(Path);
+            var cfg = JsonSerializer.Deserialize<RoutingConfig>(raw, JsonOptions) ?? new RoutingConfig();
             if (cfg.EnsurePresets()) Save(cfg);
             return cfg;
         }
@@ -170,6 +239,31 @@ public sealed class RoutingConfigStore
         {
             throw new InvalidDataException($"Не удалось прочитать {Path}: {ex.Message}", ex);
         }
+    }
+
+    /// <summary>Перечитывает актуальный конфиг с диска, применяет правку и сохраняет — внешние изменения не затираются.</summary>
+    public RoutingConfig Update(Action<RoutingConfig> mutate)
+    {
+        var cfg = Load();
+        mutate(cfg);
+        Save(cfg);
+        return cfg;
+    }
+
+    private static string ReadTextWithRetry(string path)
+    {
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            try
+            {
+                return File.ReadAllText(path);
+            }
+            catch (IOException) when (attempt < 2)
+            {
+                Thread.Sleep(25);
+            }
+        }
+        return File.ReadAllText(path);
     }
 
     public void Save(RoutingConfig config)

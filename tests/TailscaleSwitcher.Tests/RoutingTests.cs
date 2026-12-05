@@ -292,4 +292,152 @@ public class RoutingTests
         Assert.Contains(rules, r => r!["process_name"]?.ToJsonString().Contains("Discord.exe") == true);
         Assert.Contains(rules, r => r!["port_range"]?.ToString() == "19294:19344");
     }
+
+    [Fact]
+    public void BuildClient_EnabledYouTubePresetRoutesDomainsAndRejectsQuic()
+    {
+        var p = Profile();
+        p.AllTraffic = false;
+        p.Apps.Clear();
+        p.Hosts.Clear();
+
+        var root = JsonNode.Parse(SingBoxConfigBuilder.BuildClient(p, presets: [RoutePresets.YouTubePreset(true)]))!;
+        var rules = root["route"]!["rules"]!.AsArray();
+
+        Assert.Contains(rules, r =>
+            r!["outbound"]?.GetValue<string>() == "club" &&
+            r["domain_suffix"]?.ToJsonString().Contains("youtube.com") == true &&
+            r["domain_suffix"]?.ToJsonString().Contains("googlevideo.com") == true);
+
+        Assert.Contains(rules, r =>
+            r!["action"]?.GetValue<string>() == "reject" &&
+            r["network"]?.GetValue<string>() == "udp" &&
+            r["port"]?.GetValue<int>() == 443 &&
+            r["domain_suffix"]?.ToJsonString().Contains("youtube.com") == true);
+
+        Assert.NotNull(root["dns"]!["rules"]);
+        Assert.Contains("youtube.com", root["dns"]!["rules"]![0]!["domain_suffix"]!.ToJsonString());
+        Assert.Equal("direct", root["route"]!["final"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void BuildClient_DisabledYouTubePresetIsIgnored()
+    {
+        var p = Profile();
+        p.AllTraffic = false;
+        p.Apps.Clear();
+        p.Hosts.Clear();
+
+        var root = JsonNode.Parse(SingBoxConfigBuilder.BuildClient(p, presets: [RoutePresets.YouTubePreset(false)]))!;
+        var rules = root["route"]!["rules"]!.AsArray();
+
+        Assert.DoesNotContain(rules, r => r!["outbound"]?.GetValue<string>() == "club");
+        Assert.Null(root["dns"]!["rules"]);
+    }
+
+    [Fact]
+    public async Task Cli_PresetCommandsAndConfig()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "tss-test-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new RoutingConfigStore(Path.Combine(dir, "routing.json"));
+            var o = new StringWriter();
+            var e = new StringWriter();
+            var cli = new RoutingCli(store, o, e);
+
+            Assert.Equal(0, await cli.RunAsync(["route", "profile", "add", "xeon", "--node", "100.119.48.15"]));
+            Assert.Equal(0, await cli.RunAsync(["route", "preset", "list"]));
+            Assert.Contains("YouTube", o.ToString());
+
+            Assert.Equal(0, await cli.RunAsync(["route", "preset", "on", "youtube"]));
+            var cfg = store.Load();
+            Assert.True(cfg.FindPreset("YouTube")!.Enabled);
+            Assert.True(cfg.HasSelectiveRules(cfg.Profiles[0]));
+
+            var cfgOut = new StringWriter();
+            var cliCfg = new RoutingCli(store, cfgOut, new StringWriter());
+            Assert.Equal(0, await cliCfg.RunAsync(["route", "config"]));
+            Assert.Contains("youtube.com", cfgOut.ToString());
+            Assert.Contains("googlevideo.com", cfgOut.ToString());
+
+            Assert.Equal(0, await cli.RunAsync(["route", "preset", "off", "YouTube"]));
+            Assert.False(store.Load().FindPreset("YouTube")!.Enabled);
+            Assert.Equal(1, await cli.RunAsync(["route", "preset", "on", "unknown"]));
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void ConfigStore_UpdatePreservesExternalEdits()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "tss-test-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var path = Path.Combine(dir, "routing.json");
+            var guiStore = new RoutingConfigStore(path);
+            var cliStore = new RoutingConfigStore(path);
+
+            var initial = new RoutingConfig
+            {
+                Active = "xeon",
+                Profiles = [new RouteProfile { Name = "xeon", Node = "100.119.48.15", AllTraffic = false }]
+            };
+            guiStore.Save(initial);
+
+            // Внешний процесс (CLI) добавляет хост
+            cliStore.Update(c => c.Find("xeon")!.Hosts.Add("youtube.com"));
+
+            // GUI делает правку через Update — внешний хост не затирается
+            var updated = guiStore.Update(c => c.Find("xeon")!.AllTraffic = true);
+            Assert.Contains("youtube.com", updated.Find("xeon")!.Hosts);
+            Assert.True(updated.Find("xeon")!.AllTraffic);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task ConfigWatcher_DetectsExternalChangeAndIgnoresSelfSave()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "tss-test-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var path = Path.Combine(dir, "routing.json");
+            var store = new RoutingConfigStore(path);
+            store.Save(new RoutingConfig { Active = "xeon" });
+
+            using var watcher = new RoutingConfigWatcher(path, debounceMs: 50);
+            var fired = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var fireCount = 0;
+            watcher.ExternalChangeDetected += () =>
+            {
+                Interlocked.Increment(ref fireCount);
+                fired.TrySetResult(true);
+            };
+
+            // Собственное сохранение + MarkSynced не должно триггерить событие
+            store.Update(c => c.Active = "self");
+            watcher.MarkSynced();
+            await Task.Delay(150);
+            Assert.Equal(0, fireCount);
+
+            // Внешнее изменение без MarkSynced должно поднять событие
+            var external = new RoutingConfigStore(path);
+            external.Update(c => c.Active = "cli-edited");
+
+            var completed = await Task.WhenAny(fired.Task, Task.Delay(3000));
+            Assert.Same(fired.Task, completed);
+            Assert.True(fireCount >= 1);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
 }

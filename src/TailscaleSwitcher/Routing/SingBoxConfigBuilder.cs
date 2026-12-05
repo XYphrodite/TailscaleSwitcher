@@ -181,7 +181,11 @@ public static class SingBoxConfigBuilder
     public static readonly string[] AlwaysDirectProcesses =
         ["tailscaled.exe", "tailscale-ipn.exe", "tailscale.exe", "sing-box.exe"];
 
-    public static string BuildClient(RouteProfile profile, string? logFile = null, IEnumerable<ExclusionProfile>? exclusions = null)
+    public static string BuildClient(
+        RouteProfile profile,
+        string? logFile = null,
+        IEnumerable<ExclusionProfile>? exclusions = null,
+        IEnumerable<ServicePreset>? presets = null)
     {
         var rules = new JsonArray
         {
@@ -227,7 +231,15 @@ public static class SingBoxConfigBuilder
         }
         else
         {
-            var include = RuleSet.From(profile.Hosts, profile.Apps);
+            var enabledPresets = (presets ?? []).Where(p => p.Enabled).ToList();
+            var includeHosts = profile.Hosts.Concat(enabledPresets.SelectMany(p => p.Hosts));
+            var includeApps = profile.Apps.Concat(enabledPresets.SelectMany(p => p.Apps));
+            var include = RuleSet.From(includeHosts, includeApps);
+            // QUIC через TCP-only relay не заработает: отклоняем UDP/443 для выбранных доменов, чтобы браузер сразу откатился на TCP
+            if (include.DomainSuffix.Count > 0)
+                rules.Add(new JsonObject { ["network"] = "udp", ["port"] = 443, ["domain_suffix"] = ToArray(include.DomainSuffix), ["action"] = "reject" });
+            if (include.Domain.Count > 0)
+                rules.Add(new JsonObject { ["network"] = "udp", ["port"] = 443, ["domain"] = ToArray(include.Domain), ["action"] = "reject" });
             include.AddRules(rules, "club");
             routeFinal = "direct";
 
