@@ -7,7 +7,12 @@ namespace TailscaleSwitcher.Update;
 
 internal enum SelfUpdateStatus { AlreadyCurrent, UpdateAvailable, Updated }
 
-internal sealed record SelfUpdateReport(SelfUpdateStatus Status, ReleaseVersion Installed, ReleaseVersion Release, string Tag);
+internal sealed record SelfUpdateReport(
+    SelfUpdateStatus Status,
+    ReleaseVersion Installed,
+    ReleaseVersion Release,
+    string Tag,
+    bool DesktopRuntimeInstalled = true);
 
 internal sealed class SelfUpdateService
 {
@@ -16,8 +21,14 @@ internal sealed class SelfUpdateService
     private readonly ReleaseVersion _installedVersion;
     private readonly IReleaseSource _source;
     private readonly IExecutableReplacer _replacer;
+    private readonly Func<int, bool> _isDesktopRuntimeInstalled;
 
-    public SelfUpdateService(string executablePath, ReleaseVersion installedVersion, IReleaseSource source, IExecutableReplacer? replacer = null)
+    public SelfUpdateService(
+        string executablePath,
+        ReleaseVersion installedVersion,
+        IReleaseSource source,
+        IExecutableReplacer? replacer = null,
+        Func<int, bool>? isDesktopRuntimeInstalled = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(executablePath);
         if (!Path.IsPathFullyQualified(executablePath)) throw new ArgumentException("The executable path must be fully qualified.", nameof(executablePath));
@@ -25,24 +36,28 @@ internal sealed class SelfUpdateService
         _installedVersion = installedVersion;
         _source = source ?? throw new ArgumentNullException(nameof(source));
         _replacer = replacer ?? new ExecutableReplacer();
+        _isDesktopRuntimeInstalled = isDesktopRuntimeInstalled ?? (major => DotNetRuntimeChecker.IsDesktopRuntimeInstalled(major));
     }
 
     public async Task<SelfUpdateReport> CheckAsync(CancellationToken cancellationToken)
     {
         _replacer.RemoveRetiredCopies(_executablePath);
         var release = await _source.ResolveAsync(null, cancellationToken).ConfigureAwait(false);
+        var hasRuntime = _isDesktopRuntimeInstalled(DotNetRuntimeChecker.RequiredMajor);
         if (release.Version <= _installedVersion)
-            return new SelfUpdateReport(SelfUpdateStatus.AlreadyCurrent, _installedVersion, release.Version, release.Tag);
-        return new SelfUpdateReport(SelfUpdateStatus.UpdateAvailable, _installedVersion, release.Version, release.Tag);
+            return new SelfUpdateReport(SelfUpdateStatus.AlreadyCurrent, _installedVersion, release.Version, release.Tag, hasRuntime);
+        return new SelfUpdateReport(SelfUpdateStatus.UpdateAvailable, _installedVersion, release.Version, release.Tag, hasRuntime);
     }
 
     public async Task<SelfUpdateReport> ApplyAsync(CancellationToken cancellationToken, Action<long, long?>? progress = null)
     {
         var release = await _source.ResolveAsync(null, cancellationToken).ConfigureAwait(false);
         if (release.Version <= _installedVersion)
-            return new SelfUpdateReport(SelfUpdateStatus.AlreadyCurrent, _installedVersion, release.Version, release.Tag);
+            return new SelfUpdateReport(SelfUpdateStatus.AlreadyCurrent, _installedVersion, release.Version, release.Tag, _isDesktopRuntimeInstalled(DotNetRuntimeChecker.RequiredMajor));
+        if (!_isDesktopRuntimeInstalled(DotNetRuntimeChecker.RequiredMajor))
+            throw new MissingDesktopRuntimeException(DotNetRuntimeChecker.RequiredMajor);
         await InstallAsync(release, cancellationToken, progress).ConfigureAwait(false);
-        return new SelfUpdateReport(SelfUpdateStatus.Updated, _installedVersion, release.Version, release.Tag);
+        return new SelfUpdateReport(SelfUpdateStatus.Updated, _installedVersion, release.Version, release.Tag, true);
     }
 
     private async Task InstallAsync(ReleaseDescriptor release, CancellationToken cancellationToken, Action<long, long?>? progress)
@@ -73,14 +88,24 @@ internal sealed class SelfUpdateService
                 throw new InvalidDataException($"The downloaded release does not contain {AppVersion.ExecutableName}.");
 
             // проба: новый exe должен отвечать на --help
-            if (!await ProbeAsync(stagedExe, cancellationToken).ConfigureAwait(false))
+            var stagedProbe = await ProbeAsync(stagedExe, cancellationToken).ConfigureAwait(false);
+            if (!stagedProbe.Ok)
+            {
+                if (DotNetRuntimeChecker.TryDetectMissingDesktopRuntimeMajor(stagedProbe.StdErr, out var missingMajor))
+                    throw new MissingDesktopRuntimeException(missingMajor);
                 throw new InvalidDataException("The downloaded release did not run (--help probe failed).");
+            }
 
             var retired = _replacer.Replace(_executablePath, stagedExe);
             try
             {
-                if (!await ProbeAsync(_executablePath, cancellationToken).ConfigureAwait(false))
+                var installedProbe = await ProbeAsync(_executablePath, cancellationToken).ConfigureAwait(false);
+                if (!installedProbe.Ok)
+                {
+                    if (DotNetRuntimeChecker.TryDetectMissingDesktopRuntimeMajor(installedProbe.StdErr, out var missingMajor))
+                        throw new MissingDesktopRuntimeException(missingMajor);
                     throw new InvalidDataException("The downloaded release did not run after installation.");
+                }
                 _replacer.RemoveRetiredCopies(_executablePath);
             }
             catch
@@ -115,12 +140,12 @@ internal sealed class SelfUpdateService
             throw new InvalidDataException("The downloaded release failed its checksum.");
     }
 
-    private static async Task<bool> ProbeAsync(string executablePath, CancellationToken cancellationToken)
+    private static async Task<(bool Ok, string StdErr)> ProbeAsync(string executablePath, CancellationToken cancellationToken)
     {
         var psi = new ProcessStartInfo(executablePath) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
         psi.ArgumentList.Add("--help");
         using var process = Process.Start(psi);
-        if (process is null) return false;
+        if (process is null) return (false, "");
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(ProbeTimeout);
         var stdout = process.StandardOutput.ReadToEndAsync();
@@ -134,9 +159,9 @@ internal sealed class SelfUpdateService
         {
             try { process.Kill(entireProcessTree: true); await process.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false); } catch { }
             cancellationToken.ThrowIfCancellationRequested();
-            return false;
+            return (false, "");
         }
-        return process.ExitCode == 0;
+        return (process.ExitCode == 0, stderr.Result);
     }
 
     internal static void TryDeleteDirectory(string path)

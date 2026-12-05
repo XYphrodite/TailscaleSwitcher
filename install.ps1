@@ -38,7 +38,9 @@ param(
 
     [switch] $NoShortcut,
 
-    [switch] $DesktopShortcut
+    [switch] $DesktopShortcut,
+
+    [switch] $SkipRuntimeCheck
 )
 
 $ErrorActionPreference = 'Stop'
@@ -58,6 +60,37 @@ try {
 function Write-Step {
     param([string] $Message)
     Write-Host "==> $Message" -ForegroundColor Cyan
+}
+
+function Test-DotNetDesktopRuntime {
+    param([int] $Major = 10)
+
+    $roots = @()
+    if ($env:DOTNET_ROOT) { $roots += $env:DOTNET_ROOT }
+    if ($env:ProgramFiles) { $roots += (Join-Path $env:ProgramFiles 'dotnet') }
+    if ($env:LOCALAPPDATA) { $roots += (Join-Path $env:LOCALAPPDATA 'Microsoft\dotnet') }
+
+    foreach ($root in ($roots | Select-Object -Unique)) {
+        $shared = Join-Path $root 'shared\Microsoft.WindowsDesktop.App'
+        if (-not (Test-Path -LiteralPath $shared)) { continue }
+        $match = Get-ChildItem -LiteralPath $shared -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match "^$Major\.\d+" } |
+            Select-Object -First 1
+        if ($match) { return $match.Name }
+    }
+
+    try {
+        $lines = & dotnet --list-runtimes 2>$null
+        foreach ($line in $lines) {
+            if ($line -match "^Microsoft\.WindowsDesktop\.App\s+($Major\.\S+)") {
+                return $Matches[1]
+            }
+        }
+    } catch {
+        Write-Verbose "dotnet CLI not available: $_"
+    }
+
+    return $null
 }
 
 function Send-ShortcutNotification {
@@ -259,6 +292,19 @@ function Save-ReleaseAsset {
 }
 
 try {
+    if (-not $SkipRuntimeCheck) {
+        $runtimeVersion = Test-DotNetDesktopRuntime -Major 10
+        if ($runtimeVersion) {
+            Write-Step ".NET 10 Desktop Runtime found ($runtimeVersion)"
+        } else {
+            Write-Warning '.NET 10 Desktop Runtime (Microsoft.WindowsDesktop.App 10.x) is not installed.'
+            Write-Host 'Install it first, then run this installer again:' -ForegroundColor Yellow
+            Write-Host '  winget install Microsoft.DotNet.DesktopRuntime.10' -ForegroundColor Cyan
+            Write-Host '  https://dotnet.microsoft.com/download/dotnet/10.0' -ForegroundColor Cyan
+            throw 'Missing required .NET 10 Desktop Runtime (pass -SkipRuntimeCheck to bypass).'
+        }
+    }
+
     $tag = Get-ReleaseTag -Requested $Version
     if ($tag -eq 'latest') {
         $zipUrl = "https://github.com/$Repository/releases/latest/download/$AssetName"

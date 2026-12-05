@@ -789,6 +789,11 @@ public partial class MainWindow : Window
                     : $"Уже актуален: {report.Installed}");
                 return;
             }
+            if (!report.DesktopRuntimeInstalled)
+            {
+                ShowMissingRuntimePrompt(DotNetRuntimeChecker.RequiredMajor, report);
+                return;
+            }
             if (MessageBox.Show(this, $"Доступно обновление {report.Installed} → {report.Release}. Установить?",
                     "Tailscale Switcher", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
                 return;
@@ -799,12 +804,35 @@ public partial class MainWindow : Window
             RestartFromTray();
             return;
         }
+        catch (MissingDesktopRuntimeException ex)
+        {
+            ShowMissingRuntimePrompt(ex.RequiredMajor, null);
+        }
         catch (Exception ex)
         {
             AppendLog($"Ошибка обновления: {ex.Message}");
             SetStatus($"Ошибка обновления: {ex.Message}");
         }
         finally { SetBusy(false); }
+    }
+
+    private void ShowMissingRuntimePrompt(int major, SelfUpdateReport? report)
+    {
+        var winget = DotNetRuntimeChecker.WingetPackageId(major);
+        var url = DotNetRuntimeChecker.DownloadUrl(major);
+        var header = report is null
+            ? $"Обновление требует .NET {major} Desktop Runtime ({DotNetRuntimeChecker.DesktopFrameworkName} {major}.x), но он не найден на этом ПК."
+            : $"Доступно обновление {report.Installed} → {report.Release}, но на этом ПК не найден .NET {major} Desktop Runtime ({DotNetRuntimeChecker.DesktopFrameworkName} {major}.x).";
+        AppendLog($"Обновление остановлено: не найден .NET {major} Desktop Runtime. Установка: winget install {winget} или {url}");
+        SetStatus($"Нужен .NET {major} Desktop Runtime — установите его перед обновлением.");
+        var answer = MessageBox.Show(this,
+            $"{header}\n\nБез него обновлённая версия не запустится.\n\nОткрыть страницу загрузки .NET {major} Desktop Runtime?\n(Команда для терминала: winget install {winget})",
+            "Tailscale Switcher", MessageBoxButton.YesNo, MessageBoxImage.Warning);
+        if (answer == MessageBoxResult.Yes)
+        {
+            try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true }); }
+            catch (Exception ex) { AppendLog($"Не удалось открыть браузер: {ex.Message}"); }
+        }
     }
 
     // ────────────────────────────────────────────── Состояние

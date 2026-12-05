@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Publish a light framework-dependent win-x64 single-file build (без вшитого .NET Runtime)
@@ -39,7 +39,7 @@ Write-Host "==> publishing $project" -ForegroundColor Cyan
 dotnet publish $project `
     -c $Configuration `
     -r $Runtime `
-    --self-contained false `
+    --no-self-contained `
     -p:PublishSingleFile=true `
     -p:DebugType=none `
     -p:DebugSymbols=false `
