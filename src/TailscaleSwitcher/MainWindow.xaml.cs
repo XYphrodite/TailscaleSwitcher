@@ -11,16 +11,24 @@ namespace TailscaleSwitcher;
 
 public partial class MainWindow : Window
 {
+    private static readonly TimeSpan RelayAutoRefreshInterval = TimeSpan.FromSeconds(5);
+
     private readonly Func<EventWaitHandle?>? _showEventProvider;
     private readonly RoutingConfigStore _store = new();
     private readonly RoutingConfigWatcher _configWatcher;
     private readonly TrayIcon _tray;
+    private readonly DispatcherTimer _relayRefreshTimer;
 
     private RoutingConfig _cfg = new();
     private List<ExitNodeInfo> _exitNodes = [];
     private EgressInfo? _egress;
 
     private bool _busy;
+    private bool _closed;
+    private bool _relayRefreshing;
+    private long _relaySnapshotVersion;
+    private int _activeRefreshAllCount;
+    private WindowState _lastWindowState = WindowState.Normal;
     private bool _reallyExit;
     private bool _trayHintShown;
     private bool _suppressProfile;
@@ -49,13 +57,26 @@ public partial class MainWindow : Window
         _tray.RestartRequested += () => Dispatcher.Invoke(RestartFromTray);
         _tray.ExitRequested += () => Dispatcher.Invoke(() => { _reallyExit = true; Close(); });
 
-        Loaded += async (_, _) => await RefreshAllAsync();
-        StateChanged += (_, _) => MaxButton.Content = WindowState == WindowState.Maximized ? "❐" : "▢";
+        _relayRefreshTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher)
+        {
+            Interval = RelayAutoRefreshInterval
+        };
+        _relayRefreshTimer.Tick += async (_, _) => await RefreshRelayStatusAndClientsAsync();
+
+        Loaded += async (_, _) =>
+        {
+            SyncRelayAutoRefreshTimer();
+            if (Volatile.Read(ref _activeRefreshAllCount) == 0)
+                await RefreshAllAsync();
+        };
+        StateChanged += OnWindowStateChanged;
+        IsVisibleChanged += (_, _) => SyncRelayAutoRefreshTimer();
 
         _configWatcher = new RoutingConfigWatcher(_store.Path);
         _configWatcher.ExternalChangeDetected += OnExternalConfigChanged;
 
         if (startHidden) Hide();
+        SyncRelayAutoRefreshTimer();
         StartShowEventListener();
         _ = RefreshAllAsync();
     }
@@ -85,13 +106,29 @@ public partial class MainWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        _closed = true;
+        _relayRefreshTimer.Stop();
         _configWatcher.Dispose();
         base.OnClosed(e);
+    }
+
+    private void OnWindowStateChanged(object? sender, EventArgs e)
+    {
+        var restoredFromMinimized = _lastWindowState == WindowState.Minimized && WindowState != WindowState.Minimized;
+        _lastWindowState = WindowState;
+        MaxButton.Content = WindowState == WindowState.Maximized ? "❐" : "▢";
+        SyncRelayAutoRefreshTimer();
+
+        if (!restoredFromMinimized) return;
+        if (_configWatcher.HasExternalChange()) ReloadConfigFromDisk();
+        if (TabRelay.IsChecked == true)
+            _ = RefreshRelayStatusAndClientsAsync();
     }
 
     private void HideToTray()
     {
         Hide();
+        SyncRelayAutoRefreshTimer();
         if (!_trayHintShown)
         {
             _trayHintShown = true;
@@ -105,6 +142,9 @@ public partial class MainWindow : Window
         if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
         Activate();
         if (_configWatcher.HasExternalChange()) ReloadConfigFromDisk();
+        SyncRelayAutoRefreshTimer();
+        if (!_busy && Volatile.Read(ref _activeRefreshAllCount) == 0)
+            _ = RefreshAllAsync();
     }
 
     private void StartShowEventListener()
@@ -151,8 +191,11 @@ public partial class MainWindow : Window
         PanelExit.Visibility = TabExit.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         PanelRelay.Visibility = TabRelay.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         PanelLog.Visibility = TabLog.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
-        if ((TabRouting.IsChecked == true || TabOverview.IsChecked == true) && _configWatcher.HasExternalChange())
+        if ((TabRouting.IsChecked == true || TabOverview.IsChecked == true || TabRelay.IsChecked == true) && _configWatcher.HasExternalChange())
             ReloadConfigFromDisk();
+        SyncRelayAutoRefreshTimer();
+        if (TabRelay.IsChecked == true)
+            _ = RefreshRelayStatusAndClientsAsync();
     }
 
     // ────────────────────────────────────────────── Обзор
@@ -839,6 +882,20 @@ public partial class MainWindow : Window
 
     private async Task RefreshAllAsync()
     {
+        var version = Interlocked.Increment(ref _relaySnapshotVersion);
+        Interlocked.Increment(ref _activeRefreshAllCount);
+        try
+        {
+            await RefreshAllCoreAsync(version);
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _activeRefreshAllCount);
+        }
+    }
+
+    private async Task RefreshAllCoreAsync(long relayVersion)
+    {
         try
         {
             var snap = await Task.Run(() =>
@@ -912,13 +969,9 @@ public partial class MainWindow : Window
                 ? $"Системный прокси Windows → {snap.proxy.Server}"
                 : "Системный прокси Windows выключен";
 
-            // Relay
-            RelayStatusLabel.Text = snap.relay.Running
-                ? $"Relay работает (pid {snap.relay.Pid})"
-                : "Relay остановлен";
-            var listen = snap.listen;
-            RelayListenLabel.Text = $"Слушает: {listen ?? "?"}:{_cfg.Relay.Port}, апстрим: {(string.IsNullOrWhiteSpace(_cfg.Relay.Upstream) ? "direct" : _cfg.Relay.Upstream)}";
-            FillRelayClients(snap.clients);
+            // Relay — не затираем более свежее автообновление, если оно уже завершилось позже старта RefreshAllAsync
+            if (!_closed && relayVersion == Volatile.Read(ref _relaySnapshotVersion))
+                ApplyRelaySnapshot(snap.relay, snap.listen, _cfg.Relay, snap.clients);
 
             FillRoutingTab();
             FillPhoneTab(snap.phone);
@@ -1178,12 +1231,121 @@ public partial class MainWindow : Window
         RelayUpstreamBox.Text = _cfg.Relay.Upstream;
     }
 
+    /// <summary>Обновляет только статус Relay и список подключённых клиентов без перезаписи полей ввода.</summary>
+    private async Task RefreshRelayStatusAndClientsAsync()
+    {
+        if (_closed || _busy || _relayRefreshing || Volatile.Read(ref _activeRefreshAllCount) > 0) return;
+        if (!ShouldRunRelayAutoRefresh(_initialized, IsVisible, WindowState, TabRelay.IsChecked == true)) return;
+
+        _relayRefreshing = true;
+        var version = Interlocked.Increment(ref _relaySnapshotVersion);
+        try
+        {
+            var snap = await Task.Run(() =>
+            {
+                var cfg = _store.Load();
+                var relay = RoutingCli.RelayStatusSnapshot();
+                var listen = RoutingCli.ResolveRelayListenAddress(cfg.Relay);
+                var clients = RoutingCli.GetConnectedClients(listen, cfg.Relay.Port);
+                return (cfg.Relay, relay, listen, clients);
+            });
+
+            if (!_closed && version == Volatile.Read(ref _relaySnapshotVersion))
+                ApplyRelaySnapshot(snap.relay, snap.listen, snap.Relay, snap.clients);
+        }
+        catch
+        {
+            // Фоновый опрос не должен ронять UI при временной ошибке чтения конфигурации или процесса.
+        }
+        finally
+        {
+            _relayRefreshing = false;
+        }
+    }
+
+    private void SyncRelayAutoRefreshTimer()
+    {
+        if (!_initialized || _closed) return;
+        var shouldRun = ShouldRunRelayAutoRefresh(_initialized, IsVisible, WindowState, TabRelay.IsChecked == true);
+        if (shouldRun && !_relayRefreshTimer.IsEnabled)
+            _relayRefreshTimer.Start();
+        else if (!shouldRun && _relayRefreshTimer.IsEnabled)
+            _relayRefreshTimer.Stop();
+    }
+
+    /// <summary>Определяет, должен ли быть активен периодический авто-опрос подключённых к Relay клиентов.</summary>
+    public static bool ShouldRunRelayAutoRefresh(bool initialized, bool isVisible, WindowState windowState, bool isRelayTabActive) =>
+        initialized && isVisible && windowState != WindowState.Minimized && isRelayTabActive;
+
+    /// <summary>Форматирует строку статуса процесса Relay.</summary>
+    public static string FormatRelayStatus(RunnerStatus relay) =>
+        relay.Running ? $"Relay работает (pid {relay.Pid})" : "Relay остановлен";
+
+    /// <summary>Форматирует строку адреса прослушивания и апстрима Relay.</summary>
+    public static string FormatRelayListenSummary(string? listenIp, RelaySettings settings)
+    {
+        var upstream = string.IsNullOrWhiteSpace(settings.Upstream) ? "direct" : settings.Upstream;
+        return $"Слушает: {listenIp ?? "?"}:{settings.Port}, апстрим: {upstream}";
+    }
+
+    /// <summary>Форматирует список подключённых клиентов Relay в отображаемые строки.</summary>
+    public static IReadOnlyList<string> FormatRelayClientItems(IReadOnlyList<RoutingCli.RelayClient> clients)
+    {
+        var items = new string[clients.Count];
+        for (var i = 0; i < clients.Count; i++)
+        {
+            var c = clients[i];
+            items[i] = $"{c.Name}  —  {c.Ip}   ·   {c.Connections} соед.";
+        }
+        return items;
+    }
+
+    private void ApplyRelaySnapshot(
+        RunnerStatus relay,
+        string? listen,
+        RelaySettings settings,
+        IReadOnlyList<RoutingCli.RelayClient> clients)
+    {
+        RelayStatusLabel.Text = FormatRelayStatus(relay);
+        RelayListenLabel.Text = FormatRelayListenSummary(listen, settings);
+        FillRelayClients(clients);
+    }
+
+    /// <summary>Синхронизирует элементы списка построчно, возвращая true, если содержимое изменилось.</summary>
+    public static bool SyncItems(System.Collections.IList target, IReadOnlyList<string> lines)
+    {
+        var changed = false;
+        for (var i = 0; i < lines.Count; i++)
+        {
+            if (i < target.Count)
+            {
+                if (!Equals(target[i], lines[i]))
+                {
+                    target[i] = lines[i];
+                    changed = true;
+                }
+            }
+            else
+            {
+                target.Add(lines[i]);
+                changed = true;
+            }
+        }
+        while (target.Count > lines.Count)
+        {
+            target.RemoveAt(target.Count - 1);
+            changed = true;
+        }
+        return changed;
+    }
+
     private void FillRelayClients(IReadOnlyList<RoutingCli.RelayClient> clients)
     {
-        RelayClientsList.Items.Clear();
-        foreach (var c in clients)
-            RelayClientsList.Items.Add($"{c.Name}  —  {c.Ip}   ·   {c.Connections} соед.");
-        var empty = clients.Count == 0;
+        var lines = FormatRelayClientItems(clients);
+        // Точечно синхронизируем элементы вместо Clear()+Add(), чтобы при авто-опросе не мигал список и не сбрасывалось выделение.
+        SyncItems(RelayClientsList.Items, lines);
+
+        var empty = lines.Count == 0;
         RelayClientsList.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
         RelayClientsEmpty.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
         RelayClientsEmpty.Text = "Никто не подключён";

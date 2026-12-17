@@ -440,4 +440,60 @@ public class RoutingTests
             try { Directory.Delete(dir, true); } catch { }
         }
     }
+
+    [Theory]
+    [InlineData(true, true, System.Windows.WindowState.Normal, true, true)]
+    [InlineData(true, true, System.Windows.WindowState.Maximized, true, true)]
+    [InlineData(false, true, System.Windows.WindowState.Normal, true, false)]
+    [InlineData(true, false, System.Windows.WindowState.Normal, true, false)]
+    [InlineData(true, true, System.Windows.WindowState.Minimized, true, false)]
+    [InlineData(true, true, System.Windows.WindowState.Normal, false, false)]
+    public void ShouldRunRelayAutoRefresh_ChecksVisibilityWindowStateAndActiveTab(
+        bool initialized,
+        bool isVisible,
+        System.Windows.WindowState windowState,
+        bool isRelayTabActive,
+        bool expected)
+    {
+        Assert.Equal(expected, TailscaleSwitcher.MainWindow.ShouldRunRelayAutoRefresh(initialized, isVisible, windowState, isRelayTabActive));
+    }
+
+    [Fact]
+    public void FormatRelayListenSummary_AndClientItems_FormatExpectedStrings()
+    {
+        var listenSummary = TailscaleSwitcher.MainWindow.FormatRelayListenSummary(
+            "100.119.48.15",
+            new RelaySettings { Port = 1081, Upstream = "127.0.0.1:10809" });
+        Assert.Equal("Слушает: 100.119.48.15:1081, апстрим: 127.0.0.1:10809", listenSummary);
+
+        var directSummary = TailscaleSwitcher.MainWindow.FormatRelayListenSummary(
+            null,
+            new RelaySettings { Port = 1081, Upstream = "  " });
+        Assert.Equal("Слушает: ?:1081, апстрим: direct", directSummary);
+
+        var items = TailscaleSwitcher.MainWindow.FormatRelayClientItems([
+            new RoutingCli.RelayClient("100.105.87.52", "mks68i7rtx", 84)
+        ]);
+        Assert.Equal(["mks68i7rtx  —  100.105.87.52   ·   84 соед."], items);
+    }
+
+    [Fact]
+    public void SyncItems_UpdatesInPlaceWithoutMutatingUnchangedElements()
+    {
+        var list = new System.Collections.ArrayList();
+
+        Assert.True(TailscaleSwitcher.MainWindow.SyncItems(list, ["a", "b"]));
+        Assert.Equal(["a", "b"], list.Cast<string>().ToArray());
+
+        Assert.False(TailscaleSwitcher.MainWindow.SyncItems(list, ["a", "b"]));
+
+        Assert.True(TailscaleSwitcher.MainWindow.SyncItems(list, ["a", "b2", "c"]));
+        Assert.Equal(["a", "b2", "c"], list.Cast<string>().ToArray());
+
+        Assert.True(TailscaleSwitcher.MainWindow.SyncItems(list, ["a"]));
+        Assert.Equal(["a"], list.Cast<string>().ToArray());
+
+        Assert.True(TailscaleSwitcher.MainWindow.SyncItems(list, []));
+        Assert.Empty(list);
+    }
 }
