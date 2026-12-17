@@ -349,8 +349,13 @@ public partial class MainWindow : Window
         var profile = ActiveProfile();
         if (profile == null) return;
         var name = profile.Name;
-        if (MessageBox.Show(this, $"Удалить профиль «{name}»?", "Tailscale Switcher",
-                MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+        if (!DarkMessageDialog.Confirm(
+                this,
+                $"Удалить профиль «{name}»?",
+                AppDialogKind.Danger,
+                confirmText: "Удалить",
+                cancelText: "Отмена"))
+            return;
         if (!MutateCfg(c =>
         {
             c.Profiles.RemoveAll(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase));
@@ -925,8 +930,12 @@ public partial class MainWindow : Window
                 ShowMissingRuntimePrompt(DotNetRuntimeChecker.RequiredMajor, report);
                 return;
             }
-            if (MessageBox.Show(this, $"Доступно обновление v{report.Installed} → v{report.Release}. Установить?",
-                    "Tailscale Switcher", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+            if (!DarkMessageDialog.Confirm(
+                    this,
+                    $"Доступно обновление v{report.Installed} → v{report.Release}. Установить?",
+                    AppDialogKind.Question,
+                    confirmText: "Установить",
+                    cancelText: "Позже"))
             {
                 SetStatus($"Доступно обновление v{report.Release} — нажмите на версию в заголовке для установки.");
                 return;
@@ -959,10 +968,12 @@ public partial class MainWindow : Window
             : $"Доступно обновление {report.Installed} → {report.Release}, но на этом ПК не найден .NET {major} Desktop Runtime ({DotNetRuntimeChecker.DesktopFrameworkName} {major}.x).";
         AppendLog($"Обновление остановлено: не найден .NET {major} Desktop Runtime. Установка: winget install {winget} или {url}");
         SetStatus($"Нужен .NET {major} Desktop Runtime — установите его перед обновлением.");
-        var answer = MessageBox.Show(this,
-            $"{header}\n\nБез него обновлённая версия не запустится.\n\nОткрыть страницу загрузки .NET {major} Desktop Runtime?\n(Команда для терминала: winget install {winget})",
-            "Tailscale Switcher", MessageBoxButton.YesNo, MessageBoxImage.Warning);
-        if (answer == MessageBoxResult.Yes)
+        if (DarkMessageDialog.Confirm(
+                this,
+                $"{header}\n\nБез него обновлённая версия не запустится.\n\nОткрыть страницу загрузки .NET {major} Desktop Runtime?\n(Команда для терминала: winget install {winget})",
+                AppDialogKind.Warning,
+                confirmText: "Открыть сайт",
+                cancelText: "Отмена"))
         {
             try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true }); }
             catch (Exception ex) { AppendLog($"Не удалось открыть браузер: {ex.Message}"); }
@@ -1573,10 +1584,12 @@ public partial class MainWindow : Window
     private async Task<bool> EnsureAdminAsync(string action)
     {
         if (TailscaleService.IsAdmin()) return true;
-        var answer = MessageBox.Show(this,
-            $"{action} требует права Администратора.\nПерезапустить приложение от Администратора?",
-            "Tailscale Switcher", MessageBoxButton.YesNo, MessageBoxImage.Warning);
-        if (answer == MessageBoxResult.Yes)
+        if (DarkMessageDialog.Confirm(
+                this,
+                $"{action} требует права Администратора.\nПерезапустить приложение от Администратора?",
+                AppDialogKind.Warning,
+                confirmText: "Перезапустить",
+                cancelText: "Отмена"))
             ((App)Application.Current).RestartApplication(asAdmin: true, startInTray: false);
         return false;
     }

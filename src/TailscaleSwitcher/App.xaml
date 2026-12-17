@@ -380,5 +380,70 @@
                 </Trigger>
             </Style.Triggers>
         </Style>
+
+        <!-- Прогресс-бар как в TerminalV: высота 6px, скруглённый трек и плавный индикатор -->
+        <Style TargetType="ProgressBar">
+            <Setter Property="Height" Value="6"/>
+            <Setter Property="Background" Value="#252E3D"/>
+            <Setter Property="Foreground" Value="#61E8BA"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ProgressBar">
+                        <Grid x:Name="TemplateRoot" SnapsToDevicePixels="True">
+                            <Border x:Name="PART_Track" Background="{TemplateBinding Background}" CornerRadius="3"/>
+                            <Grid ClipToBounds="True">
+                                <Grid.OpacityMask>
+                                    <VisualBrush Visual="{Binding ElementName=PART_Track}"/>
+                                </Grid.OpacityMask>
+                                <Grid x:Name="PART_Indicator" HorizontalAlignment="Left" ClipToBounds="True">
+                                    <Border x:Name="DeterminateFill" Background="{TemplateBinding Foreground}" CornerRadius="3"/>
+                                    <Border x:Name="PART_GlowRect" Width="42" HorizontalAlignment="Left" Background="{TemplateBinding Foreground}" CornerRadius="3" Visibility="Collapsed"/>
+                                </Grid>
+                            </Grid>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsIndeterminate" Value="True">
+                                <Setter TargetName="DeterminateFill" Property="Visibility" Value="Collapsed"/>
+                                <Setter TargetName="PART_GlowRect" Property="Visibility" Value="Visible"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Тёмные всплывающие подсказки в стиле списков -->
+        <Style TargetType="ToolTip">
+            <Setter Property="Background" Value="#18202D"/>
+            <Setter Property="Foreground" Value="#F1F5FA"/>
+            <Setter Property="BorderBrush" Value="#2D3A50"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="FontFamily" Value="Segoe UI"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="Padding" Value="10,6"/>
+            <Setter Property="HasDropShadow" Value="True"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ToolTip">
+                        <Border Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="8"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter>
+                                <ContentPresenter.Resources>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Foreground" Value="#F1F5FA"/>
+                                        <Setter Property="TextWrapping" Value="Wrap"/>
+                                        <Setter Property="MaxWidth" Value="360"/>
+                                    </Style>
+                                </ContentPresenter.Resources>
+                            </ContentPresenter>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </Application.Resources>
 </Application>

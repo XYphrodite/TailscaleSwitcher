@@ -43,11 +43,9 @@ public partial class App : Application
             }
             catch (WaitHandleCannotBeOpenedException)
             {
-                MessageBox.Show(
-                    "Tailscale Switcher уже запущен. Нажми на значок в системном трее возле часов.",
-                    "Tailscale Switcher",
-                    MessageBoxButton.OK,
-                    MessageBoxImage.Information);
+                DarkMessageDialog.Info(
+                    owner: null,
+                    "Tailscale Switcher уже запущен. Нажми на значок в системном трее возле часов.");
             }
             Shutdown();
             return;

@@ -158,4 +158,27 @@ public class UpdateRuntimeTests
     {
         Assert.Equal(expected, TailscaleSwitcher.MainWindow.IsF5RefreshShortcut(key, modifiers));
     }
+
+    [Fact]
+    public void DarkMessageDialog_MapsAllKindsAndNullOwnerSafely()
+    {
+        var info = TailscaleSwitcher.DarkMessageDialog.ResolveSpec(TailscaleSwitcher.AppDialogKind.Info);
+        Assert.Equal("#61E8BA", info.BadgeForegroundHex);
+        Assert.Equal("i", info.Glyph);
+        Assert.Equal("PrimaryButton", info.ConfirmStyleKey);
+
+        var question = TailscaleSwitcher.DarkMessageDialog.ResolveSpec(TailscaleSwitcher.AppDialogKind.Question);
+        Assert.Equal("?", question.Glyph);
+        Assert.Equal("PrimaryButton", question.ConfirmStyleKey);
+
+        var warning = TailscaleSwitcher.DarkMessageDialog.ResolveSpec(TailscaleSwitcher.AppDialogKind.Warning);
+        Assert.Equal("#FFD166", warning.BadgeForegroundHex);
+        Assert.Equal("WarningButton", warning.ConfirmStyleKey);
+
+        var danger = TailscaleSwitcher.DarkMessageDialog.ResolveSpec(TailscaleSwitcher.AppDialogKind.Danger);
+        Assert.Equal("#FF8A80", danger.BadgeForegroundHex);
+        Assert.Equal("DangerButton", danger.ConfirmStyleKey);
+
+        Assert.Null(TailscaleSwitcher.DarkMessageDialog.ResolveOwner(null));
+    }
 }
