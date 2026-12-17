@@ -1,6 +1,8 @@
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
 using System.Windows.Threading;
 using TailscaleSwitcher.Proxy;
 using TailscaleSwitcher.Routing;
@@ -12,6 +14,9 @@ namespace TailscaleSwitcher;
 public partial class MainWindow : Window
 {
     private static readonly TimeSpan RelayAutoRefreshInterval = TimeSpan.FromSeconds(5);
+    private static readonly SolidColorBrush UpdateBadgeBackgroundBrush = CreateFrozenBrush(0x1B, 0x33, 0x2A);
+    private static readonly SolidColorBrush UpdateBadgeBorderBrush = CreateFrozenBrush(0x2D, 0x6A, 0x56);
+    private static readonly SolidColorBrush UpdateBadgeForegroundBrush = CreateFrozenBrush(0x61, 0xE8, 0xBA);
 
     private readonly Func<EventWaitHandle?>? _showEventProvider;
     private readonly RoutingConfigStore _store = new();
@@ -25,6 +30,7 @@ public partial class MainWindow : Window
 
     private bool _busy;
     private bool _closed;
+    private bool _manualUpdateChecked;
     private bool _relayRefreshing;
     private long _relaySnapshotVersion;
     private int _activeRefreshAllCount;
@@ -44,8 +50,6 @@ public partial class MainWindow : Window
         _showEventProvider = showEventProvider;
         WindowFrame.Hook(this);
 
-        VersionLabel.Text = $"v{AppVersion.Informational}";
-
         _tray = new TrayIcon();
         _tray.OpenRequested += ShowFromTray;
         _tray.ToggleRouteRequested += () => Dispatcher.InvokeAsync(() => ToggleRouteAsync());
@@ -56,6 +60,8 @@ public partial class MainWindow : Window
         _tray.UpdateRequested += () => Dispatcher.InvokeAsync(() => UpdateCheckAsync());
         _tray.RestartRequested += () => Dispatcher.Invoke(RestartFromTray);
         _tray.ExitRequested += () => Dispatcher.Invoke(() => { _reallyExit = true; Close(); });
+
+        ApplyVersionBadge(null);
 
         _relayRefreshTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher)
         {
@@ -79,6 +85,7 @@ public partial class MainWindow : Window
         SyncRelayAutoRefreshTimer();
         StartShowEventListener();
         _ = RefreshAllAsync();
+        _ = CheckForUpdatesOnStartupAsync();
     }
 
     // ────────────────────────────────────────────── Окно и трей
@@ -174,10 +181,28 @@ public partial class MainWindow : Window
     private void RestartFromTray() =>
         ((App)Application.Current).RestartApplication(asAdmin: TailscaleService.IsAdmin(), startInTray: true);
 
-    private async void OnRefreshClick(object sender, RoutedEventArgs e)
+    private async void OnVersionUpdateClick(object sender, RoutedEventArgs e) => await UpdateCheckAsync();
+
+    protected override void OnPreviewKeyDown(KeyEventArgs e)
     {
-        await RefreshAllAsync();
-        await UpdateCheckAsync(quiet: true);
+        if (IsF5RefreshShortcut(e.Key, Keyboard.Modifiers))
+        {
+            e.Handled = true;
+            _ = RefreshByShortcutAsync();
+            return;
+        }
+        base.OnPreviewKeyDown(e);
+    }
+
+    internal static bool IsF5RefreshShortcut(Key key, ModifierKeys modifiers) =>
+        key == Key.F5 && modifiers == ModifierKeys.None;
+
+    private async Task RefreshByShortcutAsync()
+    {
+        if (_closed || _busy || Volatile.Read(ref _activeRefreshAllCount) > 0) return;
+        SetStatus("Обновление состояния…");
+        var ok = await RefreshAllAsync();
+        if (ok && !_closed) SetStatus("Состояние обновлено.");
     }
 
     // ────────────────────────────────────────────── Вкладки
@@ -812,24 +837,87 @@ public partial class MainWindow : Window
 
     // ────────────────────────────────────────────── Обновления
 
-    private async Task UpdateCheckAsync(bool quiet = false)
+    /// <summary>Форматирует текст бейджа версии в строке заголовка.</summary>
+    internal static string FormatVersionBadgeText(string installedVersion, ReleaseVersion? availableUpdate) =>
+        availableUpdate is { } next ? $"Доступна v{next}" : $"v{installedVersion}";
+
+    /// <summary>Форматирует всплывающую подсказку для бейджа версии в заголовке.</summary>
+    internal static string FormatVersionBadgeTooltip(string installedVersion, ReleaseVersion? availableUpdate) =>
+        availableUpdate is { } next
+            ? $"Установлена v{installedVersion}. Доступна v{next} — нажмите, чтобы обновить"
+            : "Нажмите, чтобы проверить обновления приложения";
+
+    /// <summary>Форматирует пункт меню трея для проверки и установки обновлений.</summary>
+    internal static string FormatTrayUpdateLabel(ReleaseVersion? availableUpdate) =>
+        availableUpdate is { } next
+            ? $"Установить обновление (v{next})"
+            : "Проверить обновления";
+
+    private static SolidColorBrush CreateFrozenBrush(byte r, byte g, byte b)
     {
-        if (!AppVersion.CanSelfUpdate(Environment.ProcessPath))
+        var brush = new SolidColorBrush(Color.FromRgb(r, g, b));
+        brush.Freeze();
+        return brush;
+    }
+
+    private void ApplyVersionBadge(ReleaseVersion? availableUpdate)
+    {
+        var installed = AppVersion.Informational;
+        VersionButton.Content = FormatVersionBadgeText(installed, availableUpdate);
+        VersionButton.ToolTip = FormatVersionBadgeTooltip(installed, availableUpdate);
+        if (availableUpdate.HasValue)
         {
-            SetStatus(quiet
-                ? "Состояние обновлено."
-                : "Self-update доступен только для установленной копии (не из bin/).");
-            return;
+            VersionButton.Background = UpdateBadgeBackgroundBrush;
+            VersionButton.BorderBrush = UpdateBadgeBorderBrush;
+            VersionButton.Foreground = UpdateBadgeForegroundBrush;
+            VersionButton.FontWeight = FontWeights.SemiBold;
         }
-        SetBusy(true);
+        else
+        {
+            VersionButton.ClearValue(BackgroundProperty);
+            VersionButton.ClearValue(BorderBrushProperty);
+            VersionButton.ClearValue(ForegroundProperty);
+            VersionButton.ClearValue(FontWeightProperty);
+        }
+        _tray.SetUpdateState(FormatTrayUpdateLabel(availableUpdate), enabled: true);
+    }
+
+    private async Task CheckForUpdatesOnStartupAsync()
+    {
+        if (!AppVersion.CanSelfUpdate(Environment.ProcessPath)) return;
         try
         {
             var report = await AppUpdater.CheckAsync();
+            if (_closed || _manualUpdateChecked) return;
+            var available = report.Status == SelfUpdateStatus.UpdateAvailable ? report.Release : (ReleaseVersion?)null;
+            ApplyVersionBadge(available);
+        }
+        catch
+        {
+            // Фоновая проверка при запуске не должна мешать запуску без сети или при временной ошибке GitHub.
+        }
+    }
+
+    private async Task UpdateCheckAsync()
+    {
+        if (_busy) return;
+        _manualUpdateChecked = true;
+        if (!AppVersion.CanSelfUpdate(Environment.ProcessPath))
+        {
+            SetStatus("Обновление доступно только для установленной копии (не из bin/).");
+            return;
+        }
+        SetBusy(true);
+        SetStatus("Проверка обновлений…");
+        try
+        {
+            var report = await AppUpdater.CheckAsync();
+            var available = report.Status == SelfUpdateStatus.UpdateAvailable ? report.Release : (ReleaseVersion?)null;
+            ApplyVersionBadge(available);
+
             if (report.Status == SelfUpdateStatus.AlreadyCurrent)
             {
-                SetStatus(quiet
-                    ? $"Состояние обновлено. TailscaleSwitcher {report.Installed} — актуальна."
-                    : $"Уже актуален: {report.Installed}");
+                SetStatus($"Уже установлена актуальная версия: v{report.Installed}");
                 return;
             }
             if (!report.DesktopRuntimeInstalled)
@@ -837,9 +925,12 @@ public partial class MainWindow : Window
                 ShowMissingRuntimePrompt(DotNetRuntimeChecker.RequiredMajor, report);
                 return;
             }
-            if (MessageBox.Show(this, $"Доступно обновление {report.Installed} → {report.Release}. Установить?",
+            if (MessageBox.Show(this, $"Доступно обновление v{report.Installed} → v{report.Release}. Установить?",
                     "Tailscale Switcher", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+            {
+                SetStatus($"Доступно обновление v{report.Release} — нажмите на версию в заголовке для установки.");
                 return;
+            }
             var applied = await AppUpdater.ApplyInProcessAsync((recv, total) =>
                 Dispatcher.Invoke(() => SetStatus($"Загрузка обновления: {recv / 1048576.0:0.0}/{(total ?? recv) / 1048576.0:0.0} MB")));
             AppendLog($"Обновление установлено: {applied.Tag}. Перезапуск.");
@@ -880,13 +971,13 @@ public partial class MainWindow : Window
 
     // ────────────────────────────────────────────── Состояние
 
-    private async Task RefreshAllAsync()
+    private async Task<bool> RefreshAllAsync()
     {
         var version = Interlocked.Increment(ref _relaySnapshotVersion);
         Interlocked.Increment(ref _activeRefreshAllCount);
         try
         {
-            await RefreshAllCoreAsync(version);
+            return await RefreshAllCoreAsync(version);
         }
         finally
         {
@@ -894,7 +985,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private async Task RefreshAllCoreAsync(long relayVersion)
+    private async Task<bool> RefreshAllCoreAsync(long relayVersion)
     {
         try
         {
@@ -979,10 +1070,12 @@ public partial class MainWindow : Window
             LoadExitNodesFromCache(snap.prefs);
             UpdateHero(snap.route, snap.phone, profile, exitIp, snap.proxy);
             UpdateTray(snap.route, snap.phone, snap.proxy, hasExit, snap.relay);
+            return true;
         }
         catch (Exception ex)
         {
             SetStatus($"Ошибка обновления состояния: {ex.Message}");
+            return false;
         }
     }
 

@@ -1,6 +1,8 @@
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Shell;
 
 namespace TailscaleSwitcher;
 
@@ -51,7 +53,7 @@ internal static class WindowFrame
 
         if (msg == WmNcHitTestMessage)
         {
-            var hit = HitTest(hwnd, lParam);
+            var hit = HitTest(window, hwnd, lParam);
             if (hit != HtClient)
             {
                 handled = true;
@@ -62,7 +64,7 @@ internal static class WindowFrame
         return IntPtr.Zero;
     }
 
-    private static int HitTest(IntPtr hwnd, IntPtr lParam)
+    private static int HitTest(Window window, IntPtr hwnd, IntPtr lParam)
     {
         var x = (short)(lParam.ToInt32() & 0xFFFF);
         var y = (short)((lParam.ToInt32() >> 16) & 0xFFFF);
@@ -100,9 +102,29 @@ internal static class WindowFrame
         if (inCaptionButtons) return HtClient;
 
         if (y - rect.Top < captionHeight)
-            return HtCaption;
+            return IsHitTestVisibleControl(window, x, y) ? HtClient : HtCaption;
 
         return HtClient;
+    }
+
+    // Разрешаем клики по интерактивным элементам в полосе заголовка (например, по бейджу версии).
+    private static bool IsHitTestVisibleControl(Window window, int screenX, int screenY)
+    {
+        try
+        {
+            var dipPoint = window.PointFromScreen(new System.Windows.Point(screenX, screenY));
+            DependencyObject? current = VisualTreeHelper.HitTest(window, dipPoint)?.VisualHit;
+            while (current != null)
+            {
+                if (current is UIElement element && WindowChrome.GetIsHitTestVisibleInChrome(element))
+                    return true;
+                current = VisualTreeHelper.GetParent(current);
+            }
+        }
+        catch (InvalidOperationException)
+        {
+        }
+        return false;
     }
 
     private static void WmGetMinMaxInfo(Window window, IntPtr hwnd, IntPtr lParam)

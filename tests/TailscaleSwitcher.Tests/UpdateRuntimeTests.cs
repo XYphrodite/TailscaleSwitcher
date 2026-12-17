@@ -132,4 +132,30 @@ public class UpdateRuntimeTests
         Assert.Equal(SelfUpdateStatus.UpdateAvailable, check.Status);
         Assert.True(check.DesktopRuntimeInstalled);
     }
+
+    [Fact]
+    public void VersionBadgeAndTrayLabels_FormatCurrentAndAvailableStates()
+    {
+        Assert.Equal("v0.8.2", TailscaleSwitcher.MainWindow.FormatVersionBadgeText("0.8.2", null));
+        Assert.Equal("Нажмите, чтобы проверить обновления приложения", TailscaleSwitcher.MainWindow.FormatVersionBadgeTooltip("0.8.2", null));
+        Assert.Equal("Проверить обновления", TailscaleSwitcher.MainWindow.FormatTrayUpdateLabel(null));
+
+        var next = new ReleaseVersion(0, 8, 3);
+        Assert.Equal("Доступна v0.8.3", TailscaleSwitcher.MainWindow.FormatVersionBadgeText("0.8.2", next));
+        Assert.Equal("Установлена v0.8.2. Доступна v0.8.3 — нажмите, чтобы обновить", TailscaleSwitcher.MainWindow.FormatVersionBadgeTooltip("0.8.2", next));
+        Assert.Equal("Установить обновление (v0.8.3)", TailscaleSwitcher.MainWindow.FormatTrayUpdateLabel(next));
+    }
+
+    [Theory]
+    [InlineData(System.Windows.Input.Key.F5, System.Windows.Input.ModifierKeys.None, true)]
+    [InlineData(System.Windows.Input.Key.F5, System.Windows.Input.ModifierKeys.Control, false)]
+    [InlineData(System.Windows.Input.Key.F5, System.Windows.Input.ModifierKeys.Shift, false)]
+    [InlineData(System.Windows.Input.Key.F4, System.Windows.Input.ModifierKeys.None, false)]
+    public void IsF5RefreshShortcut_MatchesBareF5Only(
+        System.Windows.Input.Key key,
+        System.Windows.Input.ModifierKeys modifiers,
+        bool expected)
+    {
+        Assert.Equal(expected, TailscaleSwitcher.MainWindow.IsF5RefreshShortcut(key, modifiers));
+    }
 }
