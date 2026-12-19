@@ -59,8 +59,12 @@
                     <Border x:Name="IpPill" Background="#1B2331" CornerRadius="9" Padding="10,4" Margin="0,0,8,0">
                         <TextBlock x:Name="IpLabel" Text="Tailscale IP: —" Foreground="#C8D0DA" FontSize="11"/>
                     </Border>
-                    <Border x:Name="AdminPill" Background="#3D321B" CornerRadius="9" Padding="10,4">
+                    <Border x:Name="AdminPill" Background="#3D321B" CornerRadius="9" Padding="10,4" Margin="0,0,8,0">
                         <TextBlock x:Name="AdminLabel" Text="Обычные права" Foreground="#FFD166" FontSize="11"/>
+                    </Border>
+                    <Border x:Name="SpeedPill" Background="#1B2331" CornerRadius="9" Padding="10,4"
+                            ToolTip="Скорость приёма и отдачи">
+                        <TextBlock x:Name="SpeedLabel" Text="↓ 0 Кбит/с  ↑ 0 Кбит/с" Foreground="#C8D0DA" FontSize="11"/>
                     </Border>
                 </StackPanel>
             </StackPanel>

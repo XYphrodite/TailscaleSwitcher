@@ -14,6 +14,7 @@ namespace TailscaleSwitcher;
 public partial class MainWindow : Window
 {
     private static readonly TimeSpan RelayAutoRefreshInterval = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan SpeedRefreshInterval = TimeSpan.FromSeconds(1);
     private static readonly SolidColorBrush UpdateBadgeBackgroundBrush = CreateFrozenBrush(0x1B, 0x33, 0x2A);
     private static readonly SolidColorBrush UpdateBadgeBorderBrush = CreateFrozenBrush(0x2D, 0x6A, 0x56);
     private static readonly SolidColorBrush UpdateBadgeForegroundBrush = CreateFrozenBrush(0x61, 0xE8, 0xBA);
@@ -22,7 +23,9 @@ public partial class MainWindow : Window
     private readonly RoutingConfigStore _store = new();
     private readonly RoutingConfigWatcher _configWatcher;
     private readonly TrayIcon _tray;
+    private readonly NetworkSpeedMonitor _speedMonitor = new();
     private readonly DispatcherTimer _relayRefreshTimer;
+    private readonly DispatcherTimer _speedTimer;
 
     private RoutingConfig _cfg = new();
     private List<ExitNodeInfo> _exitNodes = [];
@@ -31,6 +34,7 @@ public partial class MainWindow : Window
     private bool _busy;
     private bool _closed;
     private bool _manualUpdateChecked;
+    private bool _preferTailscaleTraffic;
     private bool _relayRefreshing;
     private long _relaySnapshotVersion;
     private int _activeRefreshAllCount;
@@ -69,20 +73,32 @@ public partial class MainWindow : Window
         };
         _relayRefreshTimer.Tick += async (_, _) => await RefreshRelayStatusAndClientsAsync();
 
+        _speedTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher)
+        {
+            Interval = SpeedRefreshInterval
+        };
+        _speedTimer.Tick += (_, _) => UpdateSpeedPill();
+
         Loaded += async (_, _) =>
         {
             SyncRelayAutoRefreshTimer();
+            SyncSpeedTimer();
             if (Volatile.Read(ref _activeRefreshAllCount) == 0)
                 await RefreshAllAsync();
         };
         StateChanged += OnWindowStateChanged;
-        IsVisibleChanged += (_, _) => SyncRelayAutoRefreshTimer();
+        IsVisibleChanged += (_, _) =>
+        {
+            SyncRelayAutoRefreshTimer();
+            SyncSpeedTimer();
+        };
 
         _configWatcher = new RoutingConfigWatcher(_store.Path);
         _configWatcher.ExternalChangeDetected += OnExternalConfigChanged;
 
         if (startHidden) Hide();
         SyncRelayAutoRefreshTimer();
+        SyncSpeedTimer();
         StartShowEventListener();
         _ = RefreshAllAsync();
         _ = CheckForUpdatesOnStartupAsync();
@@ -115,6 +131,7 @@ public partial class MainWindow : Window
     {
         _closed = true;
         _relayRefreshTimer.Stop();
+        _speedTimer.Stop();
         _configWatcher.Dispose();
         base.OnClosed(e);
     }
@@ -125,6 +142,7 @@ public partial class MainWindow : Window
         _lastWindowState = WindowState;
         MaxButton.Content = WindowState == WindowState.Maximized ? "❐" : "▢";
         SyncRelayAutoRefreshTimer();
+        SyncSpeedTimer();
 
         if (!restoredFromMinimized) return;
         if (_configWatcher.HasExternalChange()) ReloadConfigFromDisk();
@@ -136,6 +154,7 @@ public partial class MainWindow : Window
     {
         Hide();
         SyncRelayAutoRefreshTimer();
+        SyncSpeedTimer();
         if (!_trayHintShown)
         {
             _trayHintShown = true;
@@ -150,8 +169,36 @@ public partial class MainWindow : Window
         Activate();
         if (_configWatcher.HasExternalChange()) ReloadConfigFromDisk();
         SyncRelayAutoRefreshTimer();
+        SyncSpeedTimer();
         if (!_busy && Volatile.Read(ref _activeRefreshAllCount) == 0)
             _ = RefreshAllAsync();
+    }
+
+    internal static bool ShouldRunSpeedMonitor(bool initialized, bool isVisible, WindowState windowState) =>
+        initialized && isVisible && windowState != WindowState.Minimized;
+
+    private void SyncSpeedTimer()
+    {
+        if (!_initialized || _closed) return;
+        var shouldRun = ShouldRunSpeedMonitor(_initialized, IsVisible, WindowState);
+        if (shouldRun && !_speedTimer.IsEnabled)
+        {
+            UpdateSpeedPill();
+            _speedTimer.Start();
+        }
+        else if (!shouldRun && _speedTimer.IsEnabled)
+        {
+            _speedTimer.Stop();
+            _speedMonitor.Reset();
+        }
+    }
+
+    private void UpdateSpeedPill()
+    {
+        if (_closed) return;
+        var sample = _speedMonitor.Sample(_preferTailscaleTraffic);
+        SpeedLabel.Text = NetworkSpeedMonitor.FormatPillText(sample);
+        SpeedPill.ToolTip = NetworkSpeedMonitor.FormatTooltip(sample);
     }
 
     private void StartShowEventListener()
@@ -1079,8 +1126,10 @@ public partial class MainWindow : Window
             FillPhoneTab(snap.phone);
             FillRelayTab();
             LoadExitNodesFromCache(snap.prefs);
+            _preferTailscaleTraffic = hasExit || snap.relay.Running || snap.proxy.Enabled;
             UpdateHero(snap.route, snap.phone, profile, exitIp, snap.proxy);
             UpdateTray(snap.route, snap.phone, snap.proxy, hasExit, snap.relay);
+            UpdateSpeedPill();
             return true;
         }
         catch (Exception ex)
