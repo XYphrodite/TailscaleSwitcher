@@ -16,6 +16,57 @@
                             CornerRadius="0"
                             UseAeroCaptionButtons="False" />
     </shell:WindowChrome.WindowChrome>
+    <Window.Resources>
+        <Style x:Key="CaptionButton" TargetType="Button">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="#C8D0DA"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Width" Value="46"/>
+            <Setter Property="Height" Value="36"/>
+            <Setter Property="Cursor" Value="Arrow"/>
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="shell:WindowChrome.IsHitTestVisibleInChrome" Value="True"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#2A3340"/>
+                                <Setter Property="Foreground" Value="#FFFFFF"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#3A4554"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="CaptionCloseButton" TargetType="Button" BasedOn="{StaticResource CaptionButton}">
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#C42B1C"/>
+                                <Setter Property="Foreground" Value="#FFFFFF"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#A12616"/>
+                                <Setter Property="Foreground" Value="#FFFFFF"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
     <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="36"/>
@@ -38,9 +89,9 @@
                         Click="OnVersionUpdateClick"/>
             </StackPanel>
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                <Button x:Name="MinButton" Width="46" Height="36" Background="Transparent" FontSize="13" Content="—" Click="OnMinimizeClick" shell:WindowChrome.IsHitTestVisibleInChrome="True"/>
-                <Button x:Name="MaxButton" Width="46" Height="36" Background="Transparent" FontSize="13" Content="▢" Click="OnMaximizeClick" shell:WindowChrome.IsHitTestVisibleInChrome="True"/>
-                <Button x:Name="CloseButton" Width="46" Height="36" Background="Transparent" FontSize="13" Content="✕" Click="OnCloseClick" shell:WindowChrome.IsHitTestVisibleInChrome="True"/>
+                <Button x:Name="MinButton" Style="{StaticResource CaptionButton}" FontSize="13" Content="—" Click="OnMinimizeClick"/>
+                <Button x:Name="MaxButton" Style="{StaticResource CaptionButton}" FontSize="13" Content="▢" Click="OnMaximizeClick"/>
+                <Button x:Name="CloseButton" Style="{StaticResource CaptionCloseButton}" FontSize="13" Content="✕" Click="OnCloseClick"/>
             </StackPanel>
         </Grid>
 
