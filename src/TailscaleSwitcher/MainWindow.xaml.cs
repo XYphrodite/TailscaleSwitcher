@@ -799,11 +799,16 @@ public partial class MainWindow : Window
 
     private void OnRelayInitClick(object sender, RoutedEventArgs e)
     {
+        _ = RunRoutingAndRefreshAsync(BuildRelayInitArguments(RelayPortBox.Text, RelayUserBox.Text, RelayUpstreamBox.Text));
+    }
+
+    internal static string[] BuildRelayInitArguments(string portText, string userText, string upstreamText)
+    {
         var args = new List<string> { "relay", "init" };
-        if (int.TryParse(RelayPortBox.Text.Trim(), out var port)) args.Add($"--port {port}");
-        if (RelayUserBox.Text.Trim().Length > 0) args.Add($"--user {RelayUserBox.Text.Trim()}");
-        if (RelayUpstreamBox.Text.Trim().Length > 0) args.Add($"--upstream {RelayUpstreamBox.Text.Trim()}");
-        _ = RunRoutingAndRefreshAsync(args.ToArray());
+        if (int.TryParse(portText.Trim(), out var port)) { args.Add("--port"); args.Add(port.ToString()); }
+        if (userText.Trim().Length > 0) { args.Add("--user"); args.Add(userText.Trim()); }
+        if (upstreamText.Trim().Length > 0) { args.Add("--upstream"); args.Add(upstreamText.Trim()); }
+        return args.ToArray();
     }
 
     private async void OnRelayStartClick(object sender, RoutedEventArgs e)
