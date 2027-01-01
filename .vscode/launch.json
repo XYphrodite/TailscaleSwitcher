@@ -1,0 +1,26 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "TailscaleSwitcher: Photino",
+      "type": "coreclr",
+      "request": "launch",
+      "preLaunchTask": "Build Photino (Debug)",
+      "program": "${workspaceFolder}/src/TailscaleSwitcher.Photino/bin/Debug/net10.0/TailscaleSwitcher.Desktop.dll",
+      "cwd": "${workspaceFolder}/src/TailscaleSwitcher.Photino/bin/Debug/net10.0",
+      "console": "integratedTerminal",
+      "justMyCode": true
+    },
+    {
+      "name": "TailscaleSwitcher: CLI (status)",
+      "type": "coreclr",
+      "request": "launch",
+      "preLaunchTask": "Build CLI (Debug)",
+      "program": "${workspaceFolder}/src/TailscaleSwitcher.Cli/bin/Debug/net10.0/tss.dll",
+      "cwd": "${workspaceFolder}/src/TailscaleSwitcher.Cli/bin/Debug/net10.0",
+      "args": ["status"],
+      "console": "integratedTerminal",
+      "justMyCode": true
+    }
+  ]
+}

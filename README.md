@@ -1,5 +1,8 @@
 # TailscaleSwitcher
 
+**Ubuntu Desktop / Server (предварительная версия):** [сборка, настройки и проверка](linux/README.md).
+Клиент и relay работают в одном процессе sing-box. Новое окно Blazor + Photino собирается отдельно; ниже описана Windows-версия WPF.
+
 Графическое приложение для Windows (WPF, .NET 10) — весь интернет-трафик пускает через другой комп в Tailnet (один внешний IP). Тёмная тема как у **RemoteGuard**/**MiningSwitch**, CLI для скриптов и self-update.
 
 > Портировано с TerminalV: установка через `install.ps1`, публикация через `scripts/publish.ps1`, обновление через GitHub Releases с SHA-256 и атомарной заменой exe.

@@ -1,0 +1,24 @@
+[Unit]
+Description=TailscaleSwitcher client and relay
+Wants=network-online.target tailscaled.service
+After=network-online.target tailscaled.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+ExecStartPre=/opt/tailscale-switcher/tss check /etc/tailscale-switcher/settings.json
+ExecStart=/opt/tailscale-switcher/tss run /etc/tailscale-switcher/settings.json
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=15
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+
+[Install]
+WantedBy=multi-user.target

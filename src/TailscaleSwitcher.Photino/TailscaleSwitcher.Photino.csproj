@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk.Razor">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>TailscaleSwitcher.Photino</RootNamespace>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>TailscaleSwitcher.Desktop</AssemblyName>
+    <RuntimeIdentifiers>linux-x64;win-x64</RuntimeIdentifiers>
+    <ApplicationIcon>../TailscaleSwitcher/Assets/TailscaleSwitcher.ico</ApplicationIcon>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../TailscaleSwitcher.Core/TailscaleSwitcher.Core.csproj" />
+    <PackageReference Include="Photino.Blazor" Version="4.0.13" />
+    <Content Update="wwwroot/**/*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

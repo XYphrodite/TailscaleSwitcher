@@ -1,0 +1,94 @@
+@using Microsoft.AspNetCore.Components
+@using Microsoft.AspNetCore.Components.Web
+@using Microsoft.JSInterop
+@using TailscaleSwitcher.Services
+@inject IJSRuntime JS
+
+<header>
+    <h1>TailscaleSwitcher</h1>
+    <button id="refresh" disabled="@busy" @onclick="Refresh">@(busy ? "Проверяю…" : "Обновить")</button>
+</header>
+@if (error != null) { <p role="alert">@error</p> }
+<section id="exit-nodes">
+    <header>
+        <h2>Выход в интернет</h2>
+        @if (status != null) { <code>@status.State · @status.Ip</code> }
+    </header>
+    @if (networkError != null) { <p role="alert">@networkError</p> }
+    @if (status != null)
+    {
+        @if (status.Nodes.Count == 0) { <p>В этой сети нет доступных exit-node.</p> }
+        @foreach (var node in status.Nodes)
+        {
+            <div class="node">
+                <div><strong>@node.Host</strong><br><code>@node.Ip</code></div>
+                <span>@(node.Online ? "В сети" : "Не в сети")</span>
+                @if (node.Active)
+                {
+                    <button disabled="@busy" @onclick='() => Change(() => Tailnet.SetExitAsync("off"))'>Отключить</button>
+                }
+                else
+                {
+                    <button class="primary" disabled="@(busy || !node.Online)" @onclick="() => Change(() => Tailnet.SetExitAsync(node.Ip))">Подключить</button>
+                }
+            </div>
+        }
+    }
+</section>
+@if (OperatingSystem.IsLinux())
+{
+    <section id="service">
+        <h2>Маршрутизация и relay</h2>
+        @if (serviceError != null) { <p role="alert">@serviceError</p> }
+        else if (service != null && !installed) { <p>Служба tailscale-switcher не установлена.</p> }
+        else if (installed)
+        {
+            <p>@(running ? "Служба работает" : "Служба остановлена") · Автозапуск: @(enabled ? "вкл." : "выкл.")</p>
+            <p>Настройки: <code>/etc/tailscale-switcher/settings.json</code></p>
+            <button disabled="@busy" @onclick='() => Change(() => Tailnet.ServiceAsync(running ? "stop" : "start"))'>@(running ? "Остановить" : "Запустить")</button>
+            @if (running)
+            {
+                <button disabled="@busy" @onclick='() => Change(() => Tailnet.ServiceAsync("restart"))'>Перезапустить</button>
+            }
+        }
+    </section>
+}
+
+@code {
+    private Snapshot? status;
+    private string? error, networkError, serviceError, service;
+    private bool busy, checkedUi;
+    private bool installed => service?.Contains("LoadState=loaded") == true;
+    private bool running => service?.Contains("ActiveState=active") == true;
+    private bool enabled => service?.Contains("UnitFileState=enabled") == true;
+
+    protected override Task OnInitializedAsync() => Refresh();
+    private Task Refresh() => Change(null);
+
+    private async Task Change(Func<Task<string>>? action)
+    {
+        if (busy) return;
+        busy = true;
+        error = networkError = serviceError = null;
+        try { if (action != null) await action(); }
+        catch (Exception ex) { error = ex.Message; }
+        try { status = await Tailnet.StatusAsync(); }
+        catch (Exception ex) { status = null; networkError = ex.Message; }
+        if (OperatingSystem.IsLinux())
+        {
+            try { service = await Tailnet.ServiceAsync("show"); }
+            catch (Exception ex) { service = null; serviceError = ex.Message; }
+        }
+        busy = false;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (busy || checkedUi || Program.CheckComplete == null) return;
+        checkedUi = true;
+        var selector = OperatingSystem.IsLinux() ? "#exit-nodes + #service" : "#exit-nodes";
+        await using var panel = await JS.InvokeAsync<IJSObjectReference>("document.querySelector", selector);
+        var rect = await panel.InvokeAsync<System.Text.Json.JsonElement>("getBoundingClientRect");
+        Program.CheckComplete(rect.GetProperty("width").GetDouble() > 0 && rect.GetProperty("height").GetDouble() > 0);
+    }
+}

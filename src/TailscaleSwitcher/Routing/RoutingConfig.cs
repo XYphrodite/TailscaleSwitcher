@@ -24,6 +24,9 @@ public sealed class RouteProfile
     /// false — только приложения и адреса из Apps/Hosts.
     /// </summary>
     public bool AllTraffic { get; set; }
+    /// <summary>Linux: разрешить прямой выход при недоступности выбранного узла.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool DirectOnFailure { get; set; }
     /// <summary>Исключения для режима AllTraffic: эти приложения/адреса идут напрямую.</summary>
     public List<string> BypassApps { get; set; } = [];
     public List<string> BypassHosts { get; set; } = [];
@@ -45,6 +48,9 @@ public sealed class RelaySettings
     public string Password { get; set; } = "";
     /// <summary>Апстрим (Happ): "host:port" / "http://host:port" / "socks://host:port". Пусто или "direct" — напрямую.</summary>
     public string Upstream { get; set; } = DefaultUpstream;
+    /// <summary>Linux: разрешить прямой выход при недоступности выбранного узла.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool DirectOnFailure { get; set; }
 }
 
 /// <summary>Режим подключения через телефон (Wi-Fi точка доступа + Happ).</summary>

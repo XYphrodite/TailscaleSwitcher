@@ -185,7 +185,8 @@ public static class SingBoxConfigBuilder
         RouteProfile profile,
         string? logFile = null,
         IEnumerable<ExclusionProfile>? exclusions = null,
-        IEnumerable<ServicePreset>? presets = null)
+        IEnumerable<ServicePreset>? presets = null,
+        bool linux = false)
     {
         var rules = new JsonArray
         {
@@ -207,7 +208,8 @@ public static class SingBoxConfigBuilder
         if (profile.AllTraffic)
         {
             // Весь трафик -> club; напрямую только Tailscale, локальная сеть и исключения.
-            rules.Add(new JsonObject { ["process_name"] = ToArray(AlwaysDirectProcesses), ["outbound"] = "direct" });
+            if (!linux)
+                rules.Add(new JsonObject { ["process_name"] = ToArray(AlwaysDirectProcesses), ["outbound"] = "direct" });
             var enabled = (exclusions ?? []).Where(e => e.Enabled).ToList();
             var bypassApps = profile.BypassApps.Concat(enabled.SelectMany(e => e.Apps)).ToList();
             var bypassHosts = profile.BypassHosts.Concat(enabled.SelectMany(e => e.Hosts)).ToList();
@@ -262,7 +264,7 @@ public static class SingBoxConfigBuilder
             ["server_port"] = profile.Port,
             ["version"] = "5",
             // relay лежит в Tailscale: сокет обязан идти через адаптер Tailscale, а не через физический.
-            ["bind_interface"] = profile.TailscaleInterface
+            ["bind_interface"] = linux ? "tailscale0" : profile.TailscaleInterface
         };
         if (!string.IsNullOrEmpty(profile.Username))
         {

@@ -1,8 +1,12 @@
 <Solution>
   <Folder Name="/src/">
     <Project Path="src/TailscaleSwitcher/TailscaleSwitcher.csproj" />
+    <Project Path="src/TailscaleSwitcher.Core/TailscaleSwitcher.Core.csproj" />
+    <Project Path="src/TailscaleSwitcher.Cli/TailscaleSwitcher.Cli.csproj" />
+    <Project Path="src/TailscaleSwitcher.Photino/TailscaleSwitcher.Photino.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/TailscaleSwitcher.Tests/TailscaleSwitcher.Tests.csproj" />
+    <Project Path="tests/TailscaleSwitcher.Core.Tests/TailscaleSwitcher.Core.Tests.csproj" />
   </Folder>
 </Solution>

@@ -1,0 +1,29 @@
+{
+  "ClientProfile": "work",
+  "RelayEnabled": true,
+  "Routing": {
+    "Profiles": [
+      {
+        "Name": "work",
+        "Node": "100.80.1.2",
+        "Port": 1081,
+        "Username": "client",
+        "Password": "",
+        "AllTraffic": false,
+        "Apps": ["firefox"],
+        "Hosts": ["example.org"],
+        "BypassApps": [],
+        "BypassHosts": [],
+        "DirectOnFailure": false
+      }
+    ],
+    "Relay": {
+      "Listen": "100.80.1.1",
+      "Port": 1081,
+      "Username": "relay",
+      "Password": "",
+      "Upstream": "direct",
+      "DirectOnFailure": false
+    }
+  }
+}
